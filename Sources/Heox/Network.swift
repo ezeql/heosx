@@ -114,6 +114,9 @@ enum UPnP {
         var format = ""
         var bits = 0
         var rate = 0
+        /// Seconds; 0 when unknown.
+        var position = 0.0
+        var duration = 0.0
     }
 
     /// The renderer's metadata for the current track. In a group only the
@@ -145,7 +148,15 @@ enum UPnP {
         track.format = (match(#"id="audioFormat"[^>]*>([^<]*)<"#, didl) ?? "").trimmingCharacters(in: .whitespaces)
         track.bits = Int(match(#"bitsPerSample="(\d+)""#, didl) ?? "") ?? 0
         track.rate = Int(match(#"sampleFrequency="(\d+)""#, didl) ?? "") ?? 0
+        track.position = seconds(match(#"<RelTime>([^<]*)<"#, answer))
+        track.duration = seconds(match(#"<TrackDuration>([^<]*)<"#, answer))
         return track
+    }
+
+    /// "00:03:10" or "0:03:10.500"; anything else (NOT_IMPLEMENTED) is 0.
+    static func seconds(_ time: String?) -> Double {
+        let parts = (time ?? "").split(separator: ":").compactMap { Double($0) }
+        return parts.count == 3 ? parts[0] * 3600 + parts[1] * 60 + parts[2] : 0
     }
 
     static func unescape(_ text: String) -> String {

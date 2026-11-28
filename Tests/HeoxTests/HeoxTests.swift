@@ -88,6 +88,9 @@ import Testing
         + "&lt;res bitsPerSample=&quot;24&quot; sampleFrequency=&quot;96000&quot;&gt;x&lt;/res&gt;"
         + "&lt;desc id=&quot;audioFormat&quot; nameSpace=&quot;aios&quot;&gt;FLAC&lt;/desc&gt;&lt;/item&gt;&lt;/DIDL-Lite&gt;</TrackMetaData>"
     #expect(UPnP.parseTrack(answer) == UPnP.Track(title: "Rock & Roll", format: "FLAC", bits: 24, rate: 96000))
+    let position = UPnP.parseTrack("<TrackDuration>00:03:10</TrackDuration><RelTime>0:00:02.500</RelTime>")
+    #expect(position.duration == 190 && position.position == 2.5)
+    #expect(UPnP.seconds("NOT_IMPLEMENTED") == 0)
 }
 
 @Test func configHostLine() {

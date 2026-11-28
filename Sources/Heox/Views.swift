@@ -77,7 +77,6 @@ struct Main: View {
             }
         }
         .toolbar {
-            ToolbarItem(placement: .primaryAction) { Through() }
             ToolbarItem(placement: .status) {
                 let connected = model.status == .connected
                 Label(connected ? "Connected" : "Reconnecting…", systemImage: "circle.fill")
@@ -512,6 +511,7 @@ struct AccountView: View {
     var body: some View {
         Form {
             Section("HEOS account") {
+                Through()
                 if let username = model.username {
                     LabeledContent("Signed in as", value: username)
                     Button("Sign out") { Task { await model.signOut() } }

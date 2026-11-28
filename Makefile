@@ -2,6 +2,8 @@
 
 CONFIG ?= debug
 APP := .build/$(CONFIG)/Heox.app
+# Homebrew passes --disable-sandbox: SwiftPM cannot sandbox inside its sandbox.
+SWIFTFLAGS ?=
 
 # The app, run from its bundle so Info.plist (Local Network, ATS) applies.
 # Logs go to this terminal.
@@ -9,7 +11,7 @@ run: app
 	$(APP)/Contents/MacOS/Heox
 
 app:
-	swift build -c $(CONFIG)
+	swift build -c $(CONFIG) $(SWIFTFLAGS)
 	mkdir -p $(APP)/Contents/MacOS
 	cp .build/$(CONFIG)/Heox $(APP)/Contents/MacOS/Heox
 	cp Info.plist $(APP)/Contents/Info.plist

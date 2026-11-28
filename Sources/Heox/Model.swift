@@ -418,6 +418,15 @@ final class AppModel {
         qualityAt = Date()
         // The title has to match, or a track change could keep the last one's quality.
         quality = track.flatMap { $0.title == media.song ? Quality.describe($0, tidal: media.sourceID == 10) : nil }
+        // Progress events only come while playing: a paused track's position is the renderer's.
+        if let track, track.title == media.song, track.duration > 0,
+            let index = players.firstIndex(where: { $0.id == shown.id }),
+            players[index].now.song == media.song, players[index].now.duration == 0
+        {
+            players[index].now.duration = Int(track.duration * 1000)
+            players[index].now.position = Int(track.position * 1000)
+            players[index].now.positionAt = Date()
+        }
     }
 
     // MARK: actions

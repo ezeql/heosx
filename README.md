@@ -16,7 +16,17 @@ State lives in `~/.config/heoscli/`, in the same files and formats heoscli and
 heos-ui use: `config.toml` (only the `host` line is touched), `playlists.json`,
 `searches.json` and `soundcloud_client_id`.
 
-## Run
+## Install
+
+```sh
+brew install ezeql/personal/heox
+ln -sf "$(brew --prefix)/opt/heox/Heox.app" /Applications/Heox.app
+```
+
+Homebrew builds it from source, so Xcode has to be installed, and brings
+ffmpeg along. The link puts it in Applications, where upgrades follow it.
+
+## Run from source
 
 ```sh
 make run    # build, bundle into .build/debug/Heox.app, run with logs here
@@ -49,7 +59,7 @@ On macOS:
 | `Views.swift` | The window. |
 
 Which speaker the controls act on: the one picked under Speakers, otherwise the
-biggest group, otherwise the only speaker. The toolbar picks the device the app
+biggest group, otherwise the only speaker. The Account tab picks the device the app
 talks through (each keeps its own HEOS sign-in), and the next start remembers it.
 
 ## Not supported

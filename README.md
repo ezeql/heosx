@@ -5,7 +5,7 @@ A native macOS app (SwiftUI) for Denon/HEOS speakers: a port of the web UI of
 protocol that [goheos](https://github.com/ezeql/goheos) speaks written in
 Swift. No dependencies beyond the SDK.
 
-<img src="docs/screenshot.png" width="480" alt="Heox showing a TIDAL track playing on a group of speakers">
+<img src="docs/screenshot.png" width="480" alt="Heox playing a TIDAL track in MAX quality on a group of two speakers, with its artwork, position, transport controls and volume">
 
 It plays links (direct audio, SoundCloud, anything yt-dlp knows), searches
 TIDAL through the HEOS account, shows what the playing track really is

@@ -1,0 +1,23 @@
+included:
+  - Sources
+  - Tests
+  - Package.swift
+disabled_rules:
+  # Layout belongs to swift-format, and these disagree with it.
+  - line_length
+  - opening_brace
+  - trailing_comma
+  # Size limits: AppModel is one observable class on purpose.
+  - cyclomatic_complexity
+  - file_length
+  - function_body_length
+  - type_body_length
+  - large_tuple
+  - nesting
+  # Lossy UTF-8 decoding of HTTP bodies and tool output is intended.
+  - optional_data_string_conversion
+  # "master" is the master volume.
+  - inclusive_language
+identifier_name:
+  min_length: 1
+  allowed_symbols: ["_"] # yt-dlp's `_type` key

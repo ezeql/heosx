@@ -7,6 +7,8 @@ Swift. No dependencies beyond the SDK.
 
 <img src="docs/screenshot.png" width="480" alt="Heox playing a TIDAL track in MAX quality on a group of two speakers, with its artwork, position, transport controls and volume">
 
+Website: <https://heox.chech.app>
+
 It plays links (direct audio, SoundCloud, anything yt-dlp knows), searches
 TIDAL through the HEOS account, shows what the playing track really is
 (`MAX · FLAC · 24-bit · 96 kHz`), seeks over UPnP, sets volume and mute, groups

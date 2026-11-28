@@ -1,0 +1,214 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<title>Heox: a Mac app for Denon/HEOS speakers</title>
+<meta name="description" content="A native macOS app for Denon/HEOS speakers: what is playing and in what quality, transport, volume, grouping, seek, TIDAL search, links and playlists. Installed with Homebrew.">
+<meta property="og:title" content="Heox">
+<meta property="og:description" content="Control your Denon/HEOS speakers from a native Mac app.">
+<meta property="og:image" content="https://heox.chech.app/app-light.webp">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='5' fill='%23a8530a'/%3E%3C/svg%3E">
+<style>
+  :root {
+    --bg: #fafaf8;
+    --surface: #f1f0ec;
+    --line: #e4e2dc;
+    --text: #1c1b19;
+    --muted: #67635c;
+    --accent: #a8530a;
+    --shadow: 0 24px 60px -24px rgb(28 27 25 / .28), 0 2px 6px rgb(28 27 25 / .06);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #131312;
+      --surface: #1e1d1b;
+      --line: #2c2b28;
+      --text: #edebe6;
+      --muted: #a29e96;
+      --accent: #f0a43c;
+      --shadow: 0 24px 60px -24px rgb(0 0 0 / .7), 0 2px 6px rgb(0 0 0 / .3);
+    }
+  }
+  * { box-sizing: border-box; }
+  html { background: var(--bg); }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 16px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  ::selection { background: color-mix(in srgb, var(--accent) 28%, transparent); }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 4px; }
+  a { color: inherit; text-underline-offset: 3px; text-decoration-color: var(--line); }
+  a:hover { text-decoration-color: var(--accent); }
+  code { font: .92em/1 ui-monospace, "SF Mono", Menlo, monospace; }
+
+  .wrap { max-width: 1040px; margin: 0 auto; padding: 0 16px; }
+  header.wrap { display: flex; align-items: center; justify-content: space-between; height: 72px; }
+  .mark { font-weight: 600; letter-spacing: -0.01em; display: flex; align-items: center; gap: 10px; text-decoration: none; }
+  .mark::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); }
+  nav a { font-size: 15px; color: var(--muted); text-decoration: none; }
+  nav a:hover { color: var(--text); }
+
+  /* -- hero: what it does, how to get it, what it looks like ------------- */
+  .hero { display: grid; grid-template-columns: 1.1fr .9fr; gap: 48px; align-items: center; padding: 48px 16px 96px; }
+  /* The install line never wraps; without this it would widen the column. */
+  .hero > * { min-width: 0; }
+  h1 { font-size: 46px; line-height: 1.08; letter-spacing: -0.03em; font-weight: 650; margin: 0 0 20px; text-wrap: balance; }
+  .lede { font-size: 19px; color: var(--muted); margin: 0 0 32px; max-width: 34em; text-wrap: pretty; }
+  .install { display: flex; align-items: center; gap: 4px; max-width: 460px;
+             background: var(--surface); border-radius: 12px; padding: 6px 6px 6px 18px; }
+  .install code { flex: 1; min-width: 0; overflow-x: auto; white-space: nowrap; padding: 10px 0; scrollbar-width: none; }
+  .install code::before { content: "$ "; color: var(--muted); }
+  .copy { font: inherit; font-size: 14px; font-weight: 600; color: var(--bg); background: var(--text);
+          border: 0; border-radius: 8px; padding: 9px 14px; cursor: pointer; flex: none;
+          transition: background-color .15s cubic-bezier(.2,.8,.2,1); }
+  .copy:hover { background: color-mix(in srgb, var(--text) 86%, var(--bg)); }
+  .then { font-size: 15px; color: var(--muted); margin: 14px 0 0; max-width: 460px; }
+  .then code { color: var(--text); line-height: 1.6; }
+
+  figure { margin: 0; justify-self: center; }
+  /* A macOS window: rounder corners than a card, less than a phone. */
+  figure img { display: block; width: 380px; max-width: 100%; height: auto; border-radius: 16px;
+               border: 1px solid var(--line); box-shadow: var(--shadow); background: var(--bg); }
+
+  /* -- what it does: a plain list, not a grid of cards ------------------- */
+  section.wrap { border-top: 1px solid var(--line); padding: 64px 16px; }
+  h2 { font-size: 26px; letter-spacing: -0.02em; line-height: 1.2; font-weight: 650; margin: 0 0 32px; }
+  .features { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 32px 56px; margin: 0; padding: 0; list-style: none; }
+  .features h3 { font-size: 17px; font-weight: 600; margin: 0 0 6px; }
+  .features p { margin: 0; color: var(--muted); max-width: 40em; }
+  .features code { color: var(--text); }
+
+  .needs { display: grid; gap: 20px; max-width: 720px; margin: 0; padding: 0; list-style: none; }
+  .needs li { display: grid; grid-template-columns: 180px 1fr; gap: 16px; }
+  .needs strong { font-weight: 600; }
+  .needs span { color: var(--muted); }
+
+  footer.wrap { border-top: 1px solid var(--line); padding: 32px 16px 48px; font-size: 15px; color: var(--muted);
+                display: flex; flex-wrap: wrap; gap: 8px 24px; justify-content: space-between; }
+
+  @media (max-width: 820px) {
+    .hero { grid-template-columns: 1fr; gap: 56px; padding-top: 24px; padding-bottom: 72px; }
+    h1 { font-size: 34px; }
+    .lede { font-size: 17px; }
+    .features { grid-template-columns: 1fr; gap: 28px; }
+    .needs li { grid-template-columns: 1fr; gap: 2px; }
+    section.wrap { padding: 48px 16px; }
+  }
+  @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+</style>
+</head>
+<body>
+
+<header class="wrap">
+  <a class="mark" href="/">Heox</a>
+  <nav><a href="https://github.com/ezeql/heox">GitHub</a></nav>
+</header>
+
+<main>
+  <div class="wrap hero">
+    <div>
+      <h1>Your HEOS speakers, in a Mac app.</h1>
+      <p class="lede">Heox is a native macOS app for Denon/HEOS speakers. See what is playing
+        and in what quality, search TIDAL and play a hit, skip, set the volume, group speakers
+        and move within a track, all from one small window.</p>
+      <div class="install">
+        <code id="cmd">brew install ezeql/personal/heox</code>
+        <button class="copy" id="copy" type="button">Copy</button>
+      </div>
+      <p class="then">Homebrew builds it on your Mac. To open it from Applications, link it
+        there: <code>ln -sf "$(brew --prefix)/opt/heox/Heox.app" /Applications</code></p>
+    </div>
+    <figure>
+      <picture>
+        <source srcset="app-dark.webp" media="(prefers-color-scheme: dark)">
+        <img src="app-light.webp" width="400" height="665"
+             alt="The Heox window: a TIDAL track playing in MAX quality on a group of two speakers, with its artwork, position, transport controls and volume, above the TIDAL search and a field to play a link.">
+      </picture>
+    </figure>
+  </div>
+
+  <section class="wrap" aria-labelledby="what">
+    <h2 id="what">What it does</h2>
+    <ul class="features">
+      <li>
+        <h3>Playback</h3>
+        <p>See what is playing, with its artwork and how far along it is. Play, pause, skip
+          and stop, on one speaker or a whole group.</p>
+      </li>
+      <li>
+        <h3>TIDAL search</h3>
+        <p>Search TIDAL as you type and play any track on your speakers with one click.</p>
+      </li>
+      <li>
+        <h3>Track quality</h3>
+        <p>See the quality of what is playing, such as <code>MAX</code> and
+          <code>FLAC · 24-bit · 96 kHz</code>.</p>
+      </li>
+      <li>
+        <h3>All your speakers</h3>
+        <p>Your speakers show up on their own. Choose where to play, set the volume or mute
+          each speaker or the whole group, and group and ungroup them.</p>
+      </li>
+      <li>
+        <h3>Seek</h3>
+        <p>Drag the bar to jump to any point of what is playing.</p>
+      </li>
+      <li>
+        <h3>Links</h3>
+        <p>Paste a SoundCloud link, a direct audio link or anything yt-dlp can open, and it
+          plays on your speakers.</p>
+      </li>
+      <li>
+        <h3>Playlists</h3>
+        <p>Make playlists of your own links, reorder them and play them on your speakers.
+          They are the same playlists heos-ui and heoscli use.</p>
+      </li>
+      <li>
+        <h3>HEOS account</h3>
+        <p>Sign in and out of your HEOS account, see which music services are set up, and
+          pick the speaker the app connects through.</p>
+      </li>
+    </ul>
+  </section>
+
+  <section class="wrap" aria-labelledby="before">
+    <h2 id="before">Before you install it</h2>
+    <ul class="needs">
+      <li><strong>macOS and Xcode</strong>
+        <span>macOS 15 or later, with Xcode 16 or later installed: Homebrew compiles Heox
+          on your Mac.</span></li>
+      <li><strong>Local Network</strong>
+        <span>Allow Heox when macOS asks, or later in System Settings → Privacy &amp;
+          Security → Local Network. Without it, it finds no speakers.</span></li>
+      <li><strong>Firewall</strong>
+        <span>If it is on, allow incoming connections for Heox: the speaker fetches converted
+          SoundCloud tracks from it.</span></li>
+      <li><strong>Stay on</strong>
+        <span>A converted track is served by your Mac, so it has to stay awake while it
+          plays.</span></li>
+    </ul>
+  </section>
+</main>
+
+<footer class="wrap">
+  <span>A SwiftUI port of <a href="https://heosui.chech.app">heos-ui</a>, speaking the HEOS protocol itself. No dependencies beyond the macOS SDK.</span>
+  <a href="https://github.com/ezeql/heox">Source on GitHub</a>
+</footer>
+
+<script>
+  const button = document.getElementById("copy");
+  button.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(document.getElementById("cmd").textContent);
+      button.textContent = "Copied";
+    } catch {
+      button.textContent = "Select it";
+    }
+    setTimeout(() => { button.textContent = "Copy"; }, 1600);
+  });
+</script>
+</body>
+</html>

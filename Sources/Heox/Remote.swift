@@ -32,10 +32,17 @@ final class Remote {
         }
     }
 
+    /// The cover for Now Playing, fetched once per address.
+    private enum Cover {
+        case none
+        case fetching(URL)
+        case ready(URL, MPMediaItemArtwork)
+        case failed(URL)
+    }
+
     private weak var model: AppModel?
     private var told: Info?
-    private var artwork: (url: URL, value: MPMediaItemArtwork)?
-    private var fetching: URL?
+    private var cover = Cover.none
     private var reach = Reach.unknown
     private let path = NWPathMonitor()
 
@@ -117,10 +124,10 @@ final class Remote {
         ]
         if let duration = info.duration { fields[MPMediaItemPropertyPlaybackDuration] = duration }
         if let image = info.image {
-            if let artwork, artwork.url == image {
-                fields[MPMediaItemPropertyArtwork] = artwork.value
-            } else {
-                fetch(image)
+            switch cover {
+            case .ready(image, let artwork): fields[MPMediaItemPropertyArtwork] = artwork
+            case .fetching(image), .failed(image): break
+            case .none, .fetching, .ready, .failed: fetch(image)
             }
         }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = fields
@@ -134,15 +141,14 @@ final class Remote {
         MPNowPlayingInfoCenter.default().playbackState = .stopped
     }
 
-    /// The cover, once per address; the next update shows it.
+    /// The cover; the next update shows it. One that will not load is not
+    /// asked for again, and one for a track gone by meanwhile is dropped.
     private func fetch(_ url: URL) {
-        guard fetching != url else { return }
-        fetching = url
+        cover = .fetching(url)
         Task {
-            guard let (data, _) = try? await URLSession.shared.data(from: url), let image = NSImage(data: data) else {
-                return
-            }
-            artwork = (url, Self.artwork(image))
+            let data = try? await URLSession.shared.data(from: url).0
+            guard case .fetching(url) = cover else { return }
+            cover = data.flatMap(NSImage.init(data:)).map { .ready(url, Self.artwork($0)) } ?? .failed(url)
             told = nil
         }
     }

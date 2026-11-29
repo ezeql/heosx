@@ -137,3 +137,41 @@ import Testing
     items.move(fromOffsets: [1, 2], toOffset: 5)
     #expect(items.firstIndex { $0.id == 2 }! + 1 == 4)
 }
+
+/// What services list, in the shapes seen from TIDAL, Deezer and HEOS itself.
+@Test func entries() {
+    let album = Entry(
+        [
+            "container": "yes", "type": "playlist", "cid": "LIBPLAYLIST-1", "playable": "yes",
+            "name": "Justice %26 Daft Punk Live",
+        ], source: 10, at: 0)
+    #expect(album?.name == "Justice & Daft Punk Live")
+    #expect(
+        album?.kind
+            == .folder(Folder(source: 10, cid: "LIBPLAYLIST-1", name: "Justice & Daft Punk Live", playable: true)))
+    let artist = Entry(
+        ["container": "yes", "type": "artist", "cid": "LIBARTIST-8847", "playable": "no", "name": "Daft Punk"],
+        source: 10, at: 1)
+    #expect(artist?.kind == .folder(Folder(source: 10, cid: "LIBARTIST-8847", name: "Daft Punk")))
+    let song = Entry(
+        [
+            "container": "no", "mid": "20115559", "type": "song", "playable": "yes", "name": "Giorgio by Moroder",
+            "artist": "Daft Punk", "album": "Random Access Memories",
+        ], source: 10, parent: "LIBALBUM-20115556", at: 2)
+    #expect(song?.kind == .track(mid: "20115559") && song?.parent == "LIBALBUM-20115556")
+    #expect(song?.detail == "Daft Punk · Random Access Memories")
+    #expect(
+        Entry(["mid": "s9", "type": "station", "name": "Radio"], source: 1026, parent: "STATIONS", at: 0)?.kind
+            == .station(mid: "s9"))
+    #expect(
+        Entry(["name": "NAS", "type": "heos_server", "sid": 123_456], source: 1024, at: 0)?.kind
+            == .folder(Folder(source: 123_456, name: "NAS")))
+    #expect(Entry(["name": "100% Hits", "mid": "1"], source: 5, at: 0)?.name == "100% Hits")
+    #expect(Entry(["name": "No id", "container": "no"], source: 5, at: 0) == nil)
+    #expect(Entry.favorite(["name": "Jazz", "mid": "s1", "type": "station"], at: 2)?.kind == .preset(3))
+    #expect(Entry.favorite(["name": "Folder", "container": "yes", "cid": "x"], at: 0) == nil)
+    // Cached tracks come back as the search listed them.
+    let hit = Hit(song!, service: "TIDAL")
+    #expect(hit?.mid == "20115559" && Entry(hit!, at: 4).kind == .track(mid: "20115559"))
+    #expect(Hit(album!, service: "TIDAL") == nil)
+}

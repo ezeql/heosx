@@ -9,8 +9,10 @@ Swift. No dependencies beyond the SDK.
 
 Website: <https://heox.chech.app>
 
-It plays links (direct audio, SoundCloud, anything yt-dlp knows), searches
-TIDAL through the HEOS account, plays HEOS favorites and what played lately,
+It plays links (direct audio, SoundCloud, anything yt-dlp knows), searches and
+browses TIDAL, Deezer and SoundCloud through the HEOS account (artists, albums,
+tracks, playlists, the services' own libraries, HEOS playlists and media
+servers), plays HEOS favorites and what played lately,
 shows what the playing track really is (`MAX · FLAC · 24-bit · 96 kHz`), seeks
 over UPnP, shuffles and repeats, shows and edits the speaker's queue, sets
 volume and mute within the limit set in the HEOS app, groups speakers any way,
@@ -37,11 +39,12 @@ ffmpeg along. The link puts it in Applications, where upgrades follow it.
 make run    # build, bundle into .build/debug/Heox.app, run with logs here
 make test   # unit tests, then the app end to end against a simulated speaker
 make lint   # swift-format, then SwiftLint in Docker
+make tla    # the state machines' TLA+ models, checked by tla-checker (Rust)
 make format # rewrite the layout with swift-format
 make app CONFIG=release && cp -R .build/release/Heox.app /Applications
 ```
 
-Needs macOS 15 and Xcode. `ffmpeg` (`brew install ffmpeg`) is needed for most
+Needs macOS 15 and Xcode (and Rust's cargo for `make tla`, which builds the checker once). `ffmpeg` (`brew install ffmpeg`) is needed for most
 SoundCloud tracks, `yt-dlp` only for links from other sites. Both are found on
 `PATH` and in Homebrew's directories, so the app works when opened from Finder.
 
@@ -65,11 +68,26 @@ On macOS:
 | `Views.swift`, `Tabs.swift` | The window, the Playback menu, and the Search, Queue, Speakers, Playlists and Account tabs. |
 
 Every state machine is an enum, with its transitions in one place: the
-connection (`HEOS.Link`: idle, open, retrying, closed), the app's
+connection (`HEOS.Link`: idle, connecting, open, retrying, closed), the app's
 (`AppModel.Status`: searching, connecting, online, reconnecting, rediscovering,
-failed), the HLS conversion (`Conversion.Phase`), the position clock, and what is
-loading (`Loadable`). After 15 seconds of failed retries the app looks for the
-speakers again, since a power cut can give them new addresses.
+failed), where searches go (`SearchScope`: loading a service's kinds of search,
+or ready), the HLS conversion (`Conversion.Phase`), the cover handed to Now
+Playing, the position clock, what is loading (`Loadable`), and which question a
+view has open. After 15 seconds of failed retries the app looks for the speakers
+again, since a power cut can give them new addresses.
+
+The ones where order matters, because commands, answers and clicks overlap, are
+modelled in TLA+ under `tla/` and checked by `make tla`:
+
+| Spec | What it checks |
+|---|---|
+| `HEOSClient` | No socket left open, a command never gets an earlier command's late reply, one command on the wire, closed is for good, every command returns. |
+| `Playing` | The last click is what plays, the screen shows what plays, a converted link that plays keeps its conversion, and no ffmpeg runs for nothing. |
+| `SearchScope` | A search only goes out with a kind of search the chosen service offers. |
+| `Volume` | One level on the wire per speaker, and the speaker lands where the slider was left. |
+
+Each spec has its fixes as flags in its `.cfg`; setting one to `FALSE` shows the
+bug it closed as a counterexample.
 
 Keys: Space plays and pauses, ⌘→ and ⌘← skip, ⌘↑ and ⌘↓ set the volume (all
 of them leave a field being typed in alone), ⌘F searches.

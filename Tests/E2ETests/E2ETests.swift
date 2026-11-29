@@ -17,8 +17,8 @@ import Testing
     }
 
     /// Waits until the speaker has been asked `command` that many times, or the app is gone.
-    func asked(_ command: String, times: Int = 1) async throws {
-        let deadline = Date().addingTimeInterval(10)
+    func asked(_ command: String, times: Int = 1, within seconds: TimeInterval = 10) async throws {
+        let deadline = Date().addingTimeInterval(seconds)
         while speaker.count(command) < times {
             try #require(app.isRunning, "the app quit (a crash report is in ~/Library/Logs/DiagnosticReports)")
             try #require(Date() < deadline, "never asked \(command) \(times)×; asked: \(speaker.log)")
@@ -26,7 +26,8 @@ import Testing
         }
     }
 
-    try await asked("player/get_now_playing_media")
+    // A freshly signed binary can take a while to launch: macOS checks it first.
+    try await asked("player/get_now_playing_media", within: 30)
     // The cover reaches Now Playing a tick or two later, on MediaPlayer's own queue.
     try await Task.sleep(for: .seconds(4))
     try #require(app.isRunning, "the app quit showing the first track")

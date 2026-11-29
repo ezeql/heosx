@@ -92,8 +92,11 @@ actor HEOS {
 
     /// The socket's life. Open, it has a heartbeat; dropped, a loop backs off
     /// and reconnects; closed is final.
+    /// Modelled, with the gate and the reply matching, in tla/HEOSClient.tla.
     private enum Link {
         case idle
+        /// connect() waiting for its socket: a second call opens no other.
+        case connecting
         case open(NWConnection, heartbeat: Task<Void, Never>)
         case retrying(Task<Void, Never>)
         case closed
@@ -137,7 +140,13 @@ actor HEOS {
 
     func connect() async throws {
         guard case .idle = link else { return }
-        attach(try await Net.open(host, port: port, timeout: 15))
+        link = .connecting
+        do {
+            attach(try await Net.open(host, port: port, timeout: 15))
+        } catch {
+            if case .connecting = link { link = .idle }  // not if closed meanwhile
+            throw error
+        }
     }
 
     /// Closes for good: no reconnect, and the event stream ends.
@@ -148,8 +157,8 @@ actor HEOS {
             connection.cancel()
         case .retrying(let loop):
             loop.cancel()
-        case .idle, .closed:
-            break
+        case .idle, .connecting, .closed:
+            break  // a socket still on its way is closed when it arrives
         }
         link = .closed
         fail(pending?.id ?? -1, HEOSError.notConnected)
@@ -160,12 +169,12 @@ actor HEOS {
     /// knowing it, so it is asked at once; a backoff grown long starts over.
     func revive() {
         switch link {
-        case .open(let connection, _):
-            Task { await probe(connection, timeout: .seconds(3)) }
+        case .open:
+            Task { await probe(timeout: .seconds(3)) }
         case .retrying(let loop):
             loop.cancel()
             retry(after: 0)
-        case .idle, .closed:
+        case .idle, .connecting, .closed:
             break
         }
     }
@@ -192,7 +201,7 @@ actor HEOS {
                 })
             Task { [weak self] in
                 try? await Task.sleep(for: timeout)
-                await self?.fail(id, HEOSError.timeout(name))
+                await self?.expire(id, name, on: connection)
             }
         }
         guard reply.ok else {
@@ -254,6 +263,14 @@ actor HEOS {
         pending.reply.resume(throwing: error)
     }
 
+    /// No reply in time. Its reply may still come, and with no sequence ids it
+    /// would pass for the next command's, so the line is started afresh.
+    private func expire(_ id: Int, _ name: String, on connection: NWConnection) {
+        guard pending?.id == id else { return }
+        fail(id, HEOSError.timeout(name))
+        drop(connection)
+    }
+
     // MARK: the socket
 
     private func attach(_ connection: NWConnection) {
@@ -266,7 +283,7 @@ actor HEOS {
         connection.stateUpdateHandler = { [weak self] state in
             if case .failed = state { Task { await self?.drop(connection) } }
         }
-        link = .open(connection, heartbeat: Task { [weak self] in await self?.beat(connection) })
+        link = .open(connection, heartbeat: Task { [weak self] in await self?.beat() })
         receive(connection)
         sink.yield(.connected)
     }
@@ -327,20 +344,17 @@ actor HEOS {
 
     /// A quiet connection gets a heartbeat. One that does not answer it is dead,
     /// which is what a Mac waking from sleep usually has.
-    private func beat(_ connection: NWConnection) async {
+    private func beat() async {
         while !Task.isCancelled {
             try? await Task.sleep(for: .seconds(10))
             guard !Task.isCancelled, Date().timeIntervalSince(lastActivity) >= 10 else { continue }
-            await probe(connection, timeout: .seconds(15))
+            await probe(timeout: .seconds(15))
         }
     }
 
-    private func probe(_ connection: NWConnection, timeout: Duration) async {
-        do {
-            _ = try await command("system/heart_beat", timeout: timeout)
-        } catch HEOSError.timeout {
-            drop(connection)
-        } catch {}
+    /// A heartbeat with no answer drops the line, as any command's timeout does.
+    private func probe(timeout: Duration) async {
+        _ = try? await command("system/heart_beat", timeout: timeout)
     }
 
     private func drop(_ connection: NWConnection) {

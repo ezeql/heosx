@@ -325,7 +325,10 @@ final class StreamServer: @unchecked Sendable {
 
     private let lock = NSLock()
     private var listening = Listening.idle
-    private var current: Conversion?
+    /// By the click that started each: the one playing, and any newer one on
+    /// its way to the speaker. One is stopped once a later click plays, or
+    /// when its own click fails.
+    private var conversions: [Int: Conversion] = [:]
 
     /// 192 kbit/s. Without ID3 or Xing headers a CBR stream is nothing but frames.
     static let bytesPerSecond = 192_000 / 8
@@ -364,9 +367,9 @@ final class StreamServer: @unchecked Sendable {
         return listener
     }
 
-    /// Starts converting playlist and returns the id it is served under. Only
-    /// the latest conversion is kept: playing something else is moving on.
-    func begin(playlist: String, duration: Double) throws -> String {
+    /// Starts converting playlist and returns the id it is served under. What
+    /// plays meanwhile keeps its own conversion until this one plays.
+    func begin(playlist: String, duration: Double, click: Int) throws -> String {
         guard duration > 0 else { throw Failure("This track has no known length, which converting it needs") }
         guard let ffmpeg = Tools.find("ffmpeg") else { throw LinkError.needsFFmpeg }
         let id = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
@@ -385,23 +388,35 @@ final class StreamServer: @unchecked Sendable {
             id: id, file: file, size: Int(duration * Double(Self.bytesPerSecond)), process: process)
         process.terminationHandler = { conversion.finish(failed: $0.terminationStatus != 0) }
         try process.run()
-        let previous = lock.withLock {
-            defer { current = conversion }
-            return current
-        }
-        previous?.stop()
+        lock.withLock { conversions[click] = conversion }
         return id
     }
 
+    /// The click plays: conversions for earlier ones are over.
+    func settle(on click: Int) {
+        stop { $0 < click }
+    }
+
+    /// The click failed: its conversion has no one to serve.
+    func stop(click: Int) {
+        stop { $0 == click }
+    }
+
     func stop() {
-        lock.withLock {
-            defer { current = nil }
-            return current
-        }?.stop()
+        stop { _ in true }
+    }
+
+    private func stop(_ which: (Int) -> Bool) {
+        let over = lock.withLock {
+            let over = conversions.filter { which($0.key) }
+            for click in over.keys { conversions[click] = nil }
+            return over.values
+        }
+        for conversion in over { conversion.stop() }
     }
 
     private func conversion(_ path: String) -> Conversion? {
-        lock.withLock { current.flatMap { path == "/stream/\($0.id).mp3" ? $0 : nil } }
+        lock.withLock { conversions.values.first { path == "/stream/\($0.id).mp3" } }
     }
 
     // A minimal HTTP/1.1 server: one GET or HEAD per connection, one byte range.

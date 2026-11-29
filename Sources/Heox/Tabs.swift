@@ -1,61 +1,78 @@
 import SwiftUI
 
-// MARK: - Search
+// MARK: - Search and browse
 
 struct SearchView: View {
     @Environment(AppModel.self) private var model
     @State private var query = ""
     @State private var link = ""
+    /// The folders opened, deepest last. Searching starts over from the top.
+    @State private var path: [Folder] = []
     @FocusState private var typing: Bool
 
     var body: some View {
+        let offered = model.criteria[model.searchSource] ?? []
+        let service = model.searchable.first { $0.id == model.searchSource }?.name ?? "TIDAL"
+        let kind = offered.first { $0.id == model.searchCriterion }.map { plural($0.name) } ?? "Tracks"
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                TextField("Tracks on TIDAL", text: $query)
+                if model.searchable.count > 1 {
+                    Picker("Service", selection: chosenService) {
+                        ForEach(model.searchable) { Text($0.name).tag($0.id) }
+                    }
+                    .labelsHidden().fixedSize()
+                }
+                TextField("\(kind) on \(service)", text: $query)
                     .textFieldStyle(.roundedBorder)
                     .focused($typing)
                     .onSubmit { Task { await model.search(query) } }
-                if model.searching { ProgressView().controlSize(.small) }
+                if model.searching || model.searchCriterion == nil { ProgressView().controlSize(.small) }
+            }
+            if offered.count > 1 && path.isEmpty {
+                Picker("Search for", selection: chosenCriterion) {
+                    ForEach(offered, id: \.id) { Text(plural($0.name)).tag($0.id) }
+                }
+                .pickerStyle(.segmented).labelsHidden()
             }
             if let error = model.searchError {
                 Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.red)
             }
-            if query.isEmpty {
-                ShelfList()
-            } else {
-                List(model.hits) { hit in
-                    PlayRow(
-                        title: hit.title,
-                        detail: [hit.artist, hit.album].filter { !$0.isEmpty }.joined(separator: " · "),
-                        image: hit.image
-                    ) { await model.play(hit) }
-                }
-                .overlay {
-                    if model.hits.isEmpty && model.searchError == nil && !model.searching {
-                        Text(query.count < 2 ? "Search as you type, from two letters on" : "No tracks")
-                            .foregroundStyle(.secondary)
+            if let folder = path.last {
+                HStack {
+                    Button {
+                        path.removeLast()
+                    } label: {
+                        Image(systemName: "chevron.left")
+                    }
+                    .help("Back")
+                    Text(folder.name).font(.headline).lineLimit(1)
+                    Spacer()
+                    if folder.playable {
+                        Button("Play") { Task { await model.play(folder) } }
                     }
                 }
+                BrowseView(folder: folder, open: open).id(folder)
+            } else if query.isEmpty {
+                ShelfList(open: open)
+            } else {
+                List(model.results) { EntryRow(entry: $0, open: open) }
+                    .overlay {
+                        if model.results.isEmpty && model.searchError == nil && !model.searching {
+                            Text(
+                                query.count < 2 ? "Search as you type, from two letters on" : "No \(kind.lowercased())"
+                            )
+                            .foregroundStyle(.secondary)
+                        }
+                    }
             }
 
-            Text("Play a link").font(.headline)
-            HStack {
-                TextField("Paste a link", text: $link).textFieldStyle(.roundedBorder).onSubmit(play)
-                Button("Play", action: play).buttonStyle(.borderedProminent)
-                Button {
-                    Task { if let name = model.openPlaylist { await model.add(link: link, to: name) } }
-                } label: {
-                    Image(systemName: "plus")
-                }
-                .disabled(model.openPlaylist == nil || link.isEmpty)
-                .help(model.openPlaylist.map { "Add to \($0)" } ?? "Open a playlist to add links to it")
-            }
-            Text("Single tracks only: sets and playlists can't be played yet.").font(.caption).foregroundStyle(
-                .secondary)
+            // Only at the top, so a folder or results get the room.
+            if path.isEmpty && query.isEmpty { linkField }
         }
         .padding()
         .onChange(of: model.searchFocus) { typing = true }
-        .task(id: query) {
+        .onChange(of: query) { path = [] }
+        .task(id: "\(model.scope)/\(query)") {
             // Two letters on, once typing pauses; Enter searches anything.
             guard query.trimmingCharacters(in: .whitespaces).count >= 2 || query.isEmpty else { return }
             try? await Task.sleep(for: .milliseconds(300))
@@ -63,18 +80,76 @@ struct SearchView: View {
         }
     }
 
+    @ViewBuilder private var linkField: some View {
+        Text("Play a link").font(.headline)
+        HStack {
+            TextField("Paste a link", text: $link).textFieldStyle(.roundedBorder).onSubmit(play)
+            Button("Play", action: play).buttonStyle(.borderedProminent)
+            Button {
+                Task { if let name = model.openPlaylist { await model.add(link: link, to: name) } }
+            } label: {
+                Image(systemName: "plus")
+            }
+            .disabled(model.openPlaylist == nil || link.isEmpty)
+            .help(model.openPlaylist.map { "Add to \($0)" } ?? "Open a playlist to add links to it")
+        }
+        Text("Single tracks only: sets and playlists can't be played yet.").font(.caption).foregroundStyle(
+            .secondary)
+    }
+
+    private var chosenService: Binding<Int> {
+        Binding(
+            get: { model.searchSource },
+            set: { sid in
+                path = []
+                Task { await model.chooseSearch(source: sid) }
+            })
+    }
+
+    private var chosenCriterion: Binding<Int> {
+        Binding(
+            get: { model.searchCriterion ?? 3 },
+            set: { scid in
+                path = []
+                model.pickCriterion(scid)
+            })
+    }
+
+    private func open(_ folder: Folder) { path.append(folder) }
+
+    private func plural(_ name: String) -> String { name.hasSuffix("s") ? name : name + "s" }
+
     private func play() {
         Task { await model.play(link: link) }
     }
 }
 
-/// Before anything is typed: HEOS favorites and what played lately.
+/// Before anything is typed: the sources to browse, HEOS favorites and what
+/// played lately.
 struct ShelfList: View {
     @Environment(AppModel.self) private var model
+    let open: (Folder) -> Void
 
     var body: some View {
         let shelf = model.shelf.value ?? Shelf()
         List {
+            if !model.browsable.isEmpty {
+                Section("Browse") {
+                    ForEach(model.browsable) { source in
+                        Button {
+                            open(Folder(source: source.id, name: source.name))
+                        } label: {
+                            HStack {
+                                Text(source.name)
+                                Spacer()
+                                Image(systemName: "chevron.right").foregroundStyle(.secondary)
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
             if !shelf.favorites.isEmpty {
                 Section("Favorites") { rows(shelf.favorites) }
             }
@@ -83,7 +158,7 @@ struct ShelfList: View {
             }
         }
         .overlay {
-            if shelf.favorites.isEmpty && shelf.recent.isEmpty {
+            if model.browsable.isEmpty && shelf.favorites.isEmpty && shelf.recent.isEmpty {
                 if model.shelf.isLoading {
                     ProgressView()
                 } else {
@@ -94,49 +169,117 @@ struct ShelfList: View {
         .task { await model.loadShelf() }
     }
 
-    private func rows(_ picks: [Pick]) -> some View {
-        ForEach(picks) { pick in
-            PlayRow(title: pick.name, detail: pick.detail, image: pick.image) { await model.play(pick) }
+    private func rows(_ entries: [Entry]) -> some View {
+        ForEach(entries) { EntryRow(entry: $0, open: open) }
+    }
+}
+
+/// What a source or folder holds, fifty at a time.
+struct BrowseView: View {
+    @Environment(AppModel.self) private var model
+    let folder: Folder
+    let open: (Folder) -> Void
+    @State private var page = Loadable<Page>.unloaded
+
+    var body: some View {
+        List {
+            ForEach(page.value?.entries ?? []) { EntryRow(entry: $0, open: open) }
+            if let next = page.value?.next {
+                Button(page.isLoading ? "Loading…" : "More") { Task { await load(from: next) } }
+                    .disabled(page.isLoading)
+            }
+        }
+        .overlay {
+            switch page {
+            case .unloaded, .loading(previous: nil): ProgressView()
+            case .failed(let reason): Text(reason).foregroundStyle(.secondary).padding()
+            case .loaded(let shown) where shown.entries.isEmpty: Text("Nothing here").foregroundStyle(.secondary)
+            case .loading, .loaded: EmptyView()
+            }
+        }
+        .task { await load(from: 0) }
+    }
+
+    private func load(from start: Int) async {
+        let before = start == 0 ? [] : page.value?.entries ?? []
+        page.begin()
+        do {
+            let more = try await model.browse(folder, from: start)
+            page = .loaded(Page(entries: before + more.entries, next: more.next))
+        } catch {
+            page = .failed(error.localizedDescription)
         }
     }
 }
 
-/// A track or station with its cover, played by its button or a double click.
-struct PlayRow: View {
-    let title: String
-    let detail: String
-    let image: String
-    let play: () async -> Void
+/// A folder opens on a click; a track, station or favorite plays from its
+/// button or a double click. The menu says where in the queue it goes.
+struct EntryRow: View {
+    @Environment(AppModel.self) private var model
+    let entry: Entry
+    let open: (Folder) -> Void
 
     var body: some View {
+        let folder: Folder? = if case .folder(let folder) = entry.kind { folder } else { nil }
+        let queues: Bool =
+            switch entry.kind {
+            case .folder(let folder): folder.playable
+            case .track: true
+            case .station, .preset: false
+            }
         HStack {
-            Artwork(url: URL(string: image), size: 40)
+            Artwork(url: URL(string: entry.image), size: 40)
             VStack(alignment: .leading) {
-                Text(title).lineLimit(1)
-                if !detail.isEmpty {
-                    Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                Text(entry.name).lineLimit(1)
+                if !entry.detail.isEmpty {
+                    Text(entry.detail).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
             }
             Spacer()
-            Button {
-                Task { await play() }
-            } label: {
-                Image(systemName: "play.fill")
+            if folder?.playable ?? true {
+                Button {
+                    Task { await model.play(entry) }
+                } label: {
+                    Image(systemName: "play.fill")
+                }
+                .buttonStyle(.borderless).help("Play now")
             }
-            .buttonStyle(.borderless).help("Play now")
+            if folder != nil {
+                Image(systemName: "chevron.right").foregroundStyle(.secondary)
+            }
         }
         .contentShape(Rectangle())
-        .onTapGesture(count: 2) { Task { await play() } }
+        .onTapGesture(count: folder == nil ? 2 : 1) {
+            if let folder { open(folder) } else { Task { await model.play(entry) } }
+        }
+        .contextMenu {
+            if queues {
+                ForEach(AppModel.Placement.allCases, id: \.self) { placement in
+                    Button(placement.label) { Task { await model.play(entry, placement) } }
+                }
+            }
+        }
     }
 }
 
 // MARK: - Queue
 
+/// The one question a view has open, if any: a name to type, or a yes to give.
+enum Question: Equatable { case name, confirm }
+
+extension Binding where Value == Question? {
+    /// Whether this question is the open one, as an alert or dialog takes it.
+    func shows(_ question: Question) -> Binding<Bool> {
+        Binding<Bool>(
+            get: { wrappedValue == question },
+            set: { if !$0 && wrappedValue == question { wrappedValue = nil } })
+    }
+}
+
 struct QueueView: View {
     @Environment(AppModel.self) private var model
-    @State private var naming = false
+    @State private var asking: Question?
     @State private var name = ""
-    @State private var clearing = false
 
     var body: some View {
         let items = model.queue.value ?? []
@@ -148,11 +291,11 @@ struct QueueView: View {
                 Spacer()
                 Button("Save as Playlist…") {
                     name = ""
-                    naming = true
+                    asking = .name
                 }
                 .disabled(items.isEmpty)
                 .help("Saved in HEOS, where the HEOS app lists it")
-                Button("Clear", role: .destructive) { clearing = true }.disabled(items.isEmpty)
+                Button("Clear", role: .destructive) { asking = .confirm }.disabled(items.isEmpty)
             }
             List {
                 ForEach(items) { item in
@@ -197,12 +340,12 @@ struct QueueView: View {
         }
         .padding()
         .task(id: model.target?.playerID) { await model.loadQueue() }
-        .alert("Save the queue as a HEOS playlist", isPresented: $naming) {
+        .alert("Save the queue as a HEOS playlist", isPresented: $asking.shows(.name)) {
             TextField("Name", text: $name)
             Button("Save") { Task { await model.saveQueue(as: name) } }
             Button("Cancel", role: .cancel) {}
         }
-        .confirmationDialog("Clear the queue?", isPresented: $clearing) {
+        .confirmationDialog("Clear the queue?", isPresented: $asking.shows(.confirm)) {
             Button("Clear", role: .destructive) { Task { await model.clearQueue() } }
         }
     }
@@ -325,9 +468,8 @@ struct SpeakerRow: View {
 
 struct PlaylistsView: View {
     @Environment(AppModel.self) private var model
-    @State private var naming = false
+    @State private var asking: Question?
     @State private var newName = ""
-    @State private var deleting = false
 
     var body: some View {
         @Bindable var model = model
@@ -342,7 +484,7 @@ struct PlaylistsView: View {
                 Spacer()
                 Button("New", systemImage: "plus") {
                     newName = ""
-                    naming = true
+                    asking = .name
                 }
             }
             if let name = model.openPlaylist, let playlist = model.library.playlist(name) {
@@ -351,7 +493,7 @@ struct PlaylistsView: View {
                     Spacer()
                     Button("Play") { Task { await model.play(playlist: name) } }.buttonStyle(.borderedProminent)
                         .disabled(playlist.items.isEmpty)
-                    Button("Delete", role: .destructive) { deleting = true }
+                    Button("Delete", role: .destructive) { asking = .confirm }
                 }
                 List {
                     ForEach(playlist.items, id: \.url) { item in
@@ -386,7 +528,7 @@ struct PlaylistsView: View {
                         Text("Empty. Paste a link under Search and add it with +.").foregroundStyle(.secondary)
                     }
                 }
-                .confirmationDialog("Delete '\(name)'?", isPresented: $deleting) {
+                .confirmationDialog("Delete '\(name)'?", isPresented: $asking.shows(.confirm)) {
                     Button("Delete", role: .destructive) { model.deletePlaylist(name) }
                 }
             } else {
@@ -397,7 +539,7 @@ struct PlaylistsView: View {
         }
         .padding()
         .onAppear { if model.openPlaylist == nil { model.openPlaylist = model.library.all.first?.name } }
-        .alert("New playlist", isPresented: $naming) {
+        .alert("New playlist", isPresented: $asking.shows(.name)) {
             TextField("Name", text: $newName)
             Button("Create") { model.createPlaylist(newName) }
             Button("Cancel", role: .cancel) {}
@@ -435,7 +577,7 @@ struct AccountView: View {
             }
             Section("Music services") {
                 if model.sources.isEmpty { Text("…").foregroundStyle(.secondary) }
-                ForEach(model.sources) { source in
+                ForEach(model.sources.filter { $0.id < 1025 }) { source in
                     LabeledContent(source.name) {
                         Text(
                             source.available ? (source.account.isEmpty ? "Available" : source.account) : "Not available"

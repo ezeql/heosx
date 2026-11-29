@@ -1,4 +1,4 @@
-.PHONY: run app test lint format
+.PHONY: run app test lint format tla
 
 CONFIG ?= debug
 APP := .build/$(CONFIG)/Heox.app
@@ -30,3 +30,21 @@ lint:
 
 format:
 	swift format -i -r Sources Tests Package.swift
+
+# The app's state machines, modelled in tla/ and checked by tla-checker
+# (tla-rs, in Rust), built once into .build with cargo. Each spec's .cfg says
+# what is checked.
+TLA := .build/tla-rs/bin/tla
+TLA_VERSION := 0.24.11
+
+tla: $(TLA)
+	@for spec in tla/*.tla; do \
+		echo "== $$spec"; \
+		out=$$($(TLA) $$spec --config $${spec%.tla}.cfg --check-liveness 2>&1); \
+		status=$$?; \
+		echo "$$out" | grep -E 'violated|No errors found|Reachable states'; \
+		[ $$status -eq 0 ] || exit 1; \
+	done
+
+$(TLA):
+	cargo install --root .build/tla-rs tla-checker --version $(TLA_VERSION) --locked

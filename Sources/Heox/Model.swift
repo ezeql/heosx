@@ -135,51 +135,85 @@ struct QueueItem: Identifiable, Equatable, Sendable {
     }
 }
 
-/// A HEOS favorite or something played lately, to play again.
-struct Pick: Identifiable, Equatable, Sendable {
-    enum Kind: Equatable, Sendable {
+/// A source, or a folder in one: what browsing opens.
+struct Folder: Hashable, Sendable {
+    var source: Int
+    /// Nil at the top of the source.
+    var cid: String?
+    var name: String
+    /// Albums and playlists play whole.
+    var playable = false
+}
+
+/// Something a source lists: a folder to open, a track or station to play,
+/// or a HEOS favorite. Search results, browsing, favorites and history are
+/// all made of these.
+struct Entry: Identifiable, Hashable, Sendable {
+    enum Kind: Hashable, Sendable {
+        case folder(Folder)
+        /// Queued naming the folder it was listed in; a search result has none.
+        case track(mid: String)
+        /// Streamed, naming the folder it was listed in too.
+        case station(mid: String)
         /// A HEOS favorite, played by its 1-based place in the list.
         case preset(Int)
-        /// A track, queued from the list it was found in.
-        case track(sid: Int, cid: String)
-        /// A station, streamed from the list it was found in.
-        case station(sid: Int, cid: String)
     }
 
     let id: String
-    var name: String
-    var detail: String
-    var image: String
-    var mid: String
+    var source: Int
+    var parent: String
     var kind: Kind
+    var name: String
+    var artist: String
+    var album: String
+    var image: String
 
-    init?(favorite data: [String: Any], at index: Int) {
-        guard data.str("container") != "yes", data.str("playable") != "no" else { return nil }
-        id = "favorite:\(index)"
-        name = data.str("name")
-        detail = ""
+    var detail: String { [artist, album].filter { !$0.isEmpty }.joined(separator: " · ") }
+
+    /// One item of a browse or search reply, at `index` of `parent` in `source`.
+    init?(_ data: [String: Any], source: Int, parent: String = "", at index: Int) {
+        // Some services percent-encode names (Justice %26 Daft Punk), others send a bare %.
+        func text(_ key: String) -> String { data.str(key).removingPercentEncoding ?? data.str(key) }
+        let (cid, mid) = (data.str("cid"), data.str("mid"))
+        if data.str("container") == "yes", !cid.isEmpty {
+            kind = .folder(
+                Folder(source: source, cid: cid, name: text("name"), playable: data.str("playable") == "yes"))
+        } else if !mid.isEmpty, data.str("playable") != "no" {
+            kind = data.str("type") == "station" ? .station(mid: mid) : .track(mid: mid)
+        } else if let server = data.int("sid") {
+            // Local Music lists media servers, each a source of its own.
+            kind = .folder(Folder(source: server, name: text("name")))
+        } else {
+            return nil
+        }
+        id = "\(source)/\(parent)/\(index)"
+        self.source = source
+        self.parent = parent
+        name = text("name")
+        artist = text("artist")
+        album = text("album")
         image = data.str("image_url")
-        mid = data.str("mid")
-        kind = .preset(index + 1)
     }
 
-    /// An entry of HEOS's own history (source 1026), under TRACKS or STATIONS.
-    init?(history data: [String: Any], cid: String, at index: Int) {
-        let mid = data.str("mid")
-        guard !mid.isEmpty, data.str("playable") != "no" else { return nil }
-        id = "\(cid):\(index)"
-        name = data.str("name")
-        detail = [data.str("artist"), data.str("album")].filter { !$0.isEmpty }.joined(separator: " · ")
-        image = data.str("image_url")
-        self.mid = mid
-        kind = data.str("type") == "station" ? .station(sid: 1026, cid: cid) : .track(sid: 1026, cid: cid)
+    /// A HEOS favorite: the speaker plays it by its place in the list.
+    static func favorite(_ data: [String: Any], at index: Int) -> Entry? {
+        guard var entry = Entry(data, source: 1028, at: index) else { return nil }
+        if case .folder = entry.kind { return nil }
+        entry.kind = .preset(index + 1)
+        return entry
     }
+}
+
+/// Part of what a folder holds, and where the rest starts, if there is more.
+struct Page: Equatable, Sendable {
+    var entries: [Entry]
+    var next: Int?
 }
 
 /// What the search pane offers before anything is typed.
 struct Shelf: Equatable, Sendable {
-    var favorites: [Pick] = []
-    var recent: [Pick] = []
+    var favorites: [Entry] = []
+    var recent: [Entry] = []
 }
 
 /// Something read from the speaker: not asked for yet, on its way (what was
@@ -373,13 +407,50 @@ final class AppModel {
 
     enum SearchState: Equatable {
         case idle
-        /// The last search's hits stay shown until this one answers.
-        case running(query: String, id: Int, shown: [Hit])
-        case found(query: String, hits: [Hit])
+        /// The last search's results stay shown until this one answers.
+        case running(query: String, id: Int, shown: [Entry])
+        case found(query: String, results: [Entry])
         case failed(query: String, reason: String)
     }
 
     enum Pane: Hashable { case search, queue, speakers, playlists, account }
+
+    /// One kind of search a service offers: by track, artist, album…
+    struct Criterion: Hashable, Sendable {
+        let id: Int
+        let name: String
+    }
+
+    /// Where searches go: a service and one of its kinds of search. A
+    /// service's kinds are asked for the first time it is chosen; nothing
+    /// searches until they are known, and an answer for a service chosen away
+    /// from meanwhile changes nothing. Checked in tla/SearchScope.tla.
+    enum SearchScope: Equatable {
+        /// Keeping the kind from before, to choose again once the kinds are in.
+        case loading(source: Int, kept: Int)
+        case ready(source: Int, criterion: Int)
+
+        var source: Int {
+            switch self {
+            case .loading(let source, _), .ready(let source, _): source
+            }
+        }
+    }
+
+    /// Where a track or folder goes in the queue: HEOS's aid.
+    enum Placement: Int, CaseIterable, Sendable {
+        case now = 1
+        case next, end, replace
+
+        var label: String {
+            switch self {
+            case .now: "Play Now"
+            case .next: "Play Next"
+            case .end: "Add to Queue"
+            case .replace: "Replace Queue"
+            }
+        }
+    }
 
     struct Flash: Equatable {
         let text: String
@@ -418,6 +489,8 @@ final class AppModel {
     /// The speaker the controls act on; nil works it out from the grouping.
     var pinned: Int?
     private(set) var searchState = SearchState.idle
+    private(set) var scope = SearchScope.loading(source: 10, kept: 3)
+    private(set) var criteria: [Int: [Criterion]] = [:]
     private(set) var queue = Loadable<[QueueItem]>.unloaded
     private(set) var shelf = Loadable<Shelf>.unloaded
     var openPlaylist: String?
@@ -434,6 +507,10 @@ final class AppModel {
     @ObservationIgnored private var ticker: Task<Void, Never>?
     @ObservationIgnored private var remote: Remote?
     @ObservationIgnored private var searchSequence = 0
+    /// Every click to play takes the next number. A link resolves for seconds
+    /// and gives up when anything was clicked after it; a conversion is only
+    /// stopped once a later click plays. Checked in tla/Playing.tla.
+    @ObservationIgnored private var plays = 0
     @ObservationIgnored private var volumeSends: [String: VolumeSend] = [:]
     private var ownStream: OwnStream?
     private var lookup = QualityLookup.idle
@@ -454,13 +531,18 @@ final class AppModel {
     /// Repeat and shuffle of what the controls act on.
     var mode: PlayMode? { target.flatMap { target in players.first { $0.id == target.playerID }?.mode } }
 
-    var hits: [Hit] {
+    var results: [Entry] {
         switch searchState {
         case .running(_, _, let shown): shown
-        case .found(_, let hits): hits
+        case .found(_, let results): results
         case .idle, .failed: []
         }
     }
+
+    /// The signed-in services, which search.
+    var searchable: [Source] { sources.filter { $0.available && $0.id < 1024 } }
+    /// Those and HEOS's own playlists and media servers, which browse.
+    var browsable: [Source] { sources.filter(\.available) }
 
     var searchError: String? {
         if case .failed(_, let reason) = searchState { reason } else { nil }
@@ -621,6 +703,7 @@ final class AppModel {
             if let reply = try? await heos.command("system/check_account") { account = Account(reply.params) }
             try await loadPlayers()
             try await loadGroups()
+            await loadSources()
             if queue != .unloaded { await loadQueue() }
         } catch {
             show(error.localizedDescription, error: true)
@@ -723,6 +806,8 @@ final class AppModel {
             try? await loadGroups()
         case "event/user_changed":
             account = Account(message.params)
+        case "event/sources_changed":
+            await loadSources()
         default:
             break
         }
@@ -791,10 +876,18 @@ final class AppModel {
 
     private func requireTarget() throws -> Target { try Targets.resolve(players, groups, pinned: pinned) }
 
-    /// Whatever plays next is the speaker's own: what this app streamed is over.
-    private func endOwnStream() {
-        streams.stop()
-        ownStream = nil
+    /// A click to play something from HEOS: numbered like a link, so a link
+    /// still resolving gives up.
+    private func nextClick() -> Int {
+        plays += 1
+        return plays
+    }
+
+    /// What a click played plays now: conversions for earlier clicks are over,
+    /// and the app's own stream is this one, or none.
+    private func played(_ click: Int, own: OwnStream? = nil) {
+        streams.settle(on: click)
+        ownStream = own
     }
 
     func play(link raw: String) async {
@@ -805,27 +898,32 @@ final class AppModel {
         let link = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !link.isEmpty else { throw Failure("A link is required") }
         let target = try requireTarget()
+        let click = nextClick()
         let info = try await Resolver.resolve(link, soundcloud: soundcloud)
+        let port = info.hls == nil ? nil : try await streams.port()
+        // Nothing awaited from here until it is sent, so no click can slip in between.
+        guard click == plays else { return }  // clicked something else meanwhile: that plays
         var stream = info.streamURL
-        if let playlist = info.hls {
+        if let playlist = info.hls, let port {
             guard let ip = players.first(where: { $0.id == target.playerID })?.ip, !ip.isEmpty else {
                 throw Failure("Unknown speaker address")
             }
             // The address first: a conversion nobody can reach would spin ffmpeg for nothing.
             let local = try Net.localIP(toward: ip)
-            let port = try await streams.port()
-            stream =
-                "http://\(local):\(port)/stream/\(try streams.begin(playlist: playlist, duration: info.duration)).mp3"
-        } else {
-            streams.stop()
+            let id = try streams.begin(playlist: playlist, duration: info.duration, click: click)
+            stream = "http://\(local):\(port)/stream/\(id).mp3"
         }
         do {
             _ = try await client().command("browse/play_stream", ["pid": "\(target.playerID)", "url": stream])
         } catch {
+            streams.stop(click: click)  // what played before plays on, with its conversion
             throw Failure("The speaker would not play it: \(error.localizedDescription)")
         }
-        ownStream = OwnStream(
-            title: info.title, artist: info.artist, image: info.image, clock: PlaybackClock(duration: info.duration))
+        played(
+            click,
+            own: OwnStream(
+                title: info.title, artist: info.artist, image: info.image, clock: PlaybackClock(duration: info.duration)
+            ))
         show(
             note
                 ?? (info.hls == nil
@@ -833,39 +931,69 @@ final class AppModel {
                     : "Converted from HLS here: keep this Mac on while it plays"))
     }
 
-    func play(_ hit: Hit) async {
-        await run("Playing \(hit.title)") {
-            let target = try requireTarget()
-            do {
-                // An empty container is what the speaker takes for a single track; aid 1 plays it now.
-                _ = try await client().command(
-                    "browse/add_to_queue",
-                    [
-                        "pid": "\(target.playerID)", "sid": "\(hit.source)", "cid": "", "mid": hit.mid, "aid": "1",
-                    ])
-            } catch let error as HEOSError where error.isAuthentication {
-                throw Failure("The speaker this app talks to is signed out of HEOS or TIDAL: sign in under Account")
-            } catch {
-                throw Failure("The speaker would not play it: \(error.localizedDescription)")
+    func play(_ entry: Entry, _ placement: Placement = .now) async {
+        switch entry.kind {
+        case .folder(let folder):
+            await play(folder, placement)
+        case .track(let mid):
+            await enqueue(entry.name, placement) {
+                ["sid": "\(entry.source)", "cid": entry.parent, "mid": mid, "aid": "\(placement.rawValue)"]
             }
-            endOwnStream()
+        case .station(let mid):
+            await start(entry.name) { pid in
+                _ = try await self.client().command(
+                    "browse/play_stream",
+                    ["pid": pid, "sid": "\(entry.source)", "cid": entry.parent, "mid": mid, "name": entry.name])
+            }
+        case .preset(let place):
+            await start(entry.name) { pid in
+                _ = try await self.client().command("browse/play_preset", ["pid": pid, "preset": "\(place)"])
+            }
         }
     }
 
-    func play(_ pick: Pick) async {
-        await run("Playing \(pick.name)") {
-            let pid = "\(try requireTarget().playerID)"
-            switch pick.kind {
-            case .preset(let place):
-                _ = try await client().command("browse/play_preset", ["pid": pid, "preset": "\(place)"])
-            case .track(let sid, let cid):
-                _ = try await client().command(
-                    "browse/add_to_queue", ["pid": pid, "sid": "\(sid)", "cid": cid, "mid": pick.mid, "aid": "1"])
-            case .station(let sid, let cid):
-                _ = try await client().command(
-                    "browse/play_stream", ["pid": pid, "sid": "\(sid)", "cid": cid, "mid": pick.mid, "name": pick.name])
+    /// An album or playlist, whole.
+    func play(_ folder: Folder, _ placement: Placement = .now) async {
+        await enqueue(folder.name, placement) {
+            ["sid": "\(folder.source)", "cid": folder.cid ?? "", "aid": "\(placement.rawValue)"]
+        }
+    }
+
+    private func enqueue(_ name: String, _ placement: Placement, _ params: () -> [String: String]) async {
+        let params = params()
+        let note =
+            switch placement {
+            case .now, .replace: "Playing \(name)"
+            case .next: "\(name) plays next"
+            case .end: "Added \(name) to the queue"
             }
-            endOwnStream()
+        // Queued for later, it changes nothing playing now.
+        let click = placement == .now || placement == .replace ? nextClick() : nil
+        await run(note) {
+            try await self.speaker { pid in
+                _ = try await self.client().command("browse/add_to_queue", params.merging(["pid": pid]) { $1 })
+            }
+            if let click { played(click) }
+        }
+    }
+
+    private func start(_ name: String, _ send: @escaping (String) async throws -> Void) async {
+        let click = nextClick()
+        await run("Playing \(name)") {
+            try await speaker(send)
+            played(click)
+        }
+    }
+
+    /// Sends to the target, saying in plain words why the speaker refused.
+    private func speaker(_ send: (String) async throws -> Void) async throws {
+        let pid = "\(try requireTarget().playerID)"
+        do {
+            try await send(pid)
+        } catch let error as HEOSError where error.isAuthentication {
+            throw Failure("The speaker this app talks to is signed out of HEOS or the service: sign in under Account")
+        } catch {
+            throw Failure("The speaker would not play it: \(error.localizedDescription)")
         }
     }
 
@@ -1031,10 +1159,11 @@ final class AppModel {
     }
 
     func playQueue(_ item: QueueItem) async {
+        let click = nextClick()
         await run {
             _ = try await client().command(
                 "player/play_queue", ["pid": "\(try requireTarget().playerID)", "qid": "\(item.id)"])
-            endOwnStream()
+            played(click)
         }
     }
 
@@ -1088,11 +1217,11 @@ final class AppModel {
         shelf.begin()
         var found = Shelf()
         if let reply = try? await heos.command("browse/browse", ["sid": "1028"]) {
-            found.favorites = reply.list.enumerated().compactMap { Pick(favorite: $1, at: $0) }
+            found.favorites = reply.list.enumerated().compactMap { Entry.favorite($1, at: $0) }
         }
         for (cid, range) in [("TRACKS", "0,19"), ("STATIONS", "0,9")] {
             if let reply = try? await heos.command("browse/browse", ["sid": "1026", "cid": cid, "range": range]) {
-                found.recent += reply.list.enumerated().compactMap { Pick(history: $1, cid: cid, at: $0) }
+                found.recent += reply.list.enumerated().compactMap { Entry($1, source: 1026, parent: cid, at: $0) }
             }
         }
         shelf = .loaded(found)
@@ -1100,8 +1229,57 @@ final class AppModel {
 
     // MARK: search
 
-    /// Tracks on TIDAL through the HEOS account: the speaker searches, and
-    /// plays a hit itself. Results are kept for a week.
+    /// What a source or folder holds, fifty entries at a time from `start`.
+    func browse(_ folder: Folder, from start: Int) async throws -> Page {
+        var params = ["sid": "\(folder.source)", "range": "\(start),\(start + 49)"]
+        if let cid = folder.cid { params["cid"] = cid }
+        let reply = try await client().command("browse/browse", params)
+        let entries = reply.list.enumerated().compactMap {
+            Entry($1, source: folder.source, parent: folder.cid ?? "", at: start + $0)
+        }
+        let end = start + reply.list.count
+        return Page(entries: entries, next: !reply.list.isEmpty && end < reply.int("count") ?? 0 ? end : nil)
+    }
+
+    // MARK: search
+
+    var searchSource: Int { scope.source }
+    var searchCriterion: Int? { if case .ready(_, let criterion) = scope { criterion } else { nil } }
+
+    /// A service to search, keeping the kind of search when it offers it too.
+    func chooseSearch(source sid: Int) async {
+        let kept =
+            switch scope {
+            case .loading(_, let kept): kept
+            case .ready(_, let criterion): criterion
+            }
+        if let offered = criteria[sid] {
+            scope = .ready(source: sid, criterion: Self.pick(offered, keeping: kept))
+            return
+        }
+        scope = .loading(source: sid, kept: kept)
+        let reply = try? await client().command("browse/get_search_criteria", ["sid": "\(sid)"])
+        let offered = reply?.list.compactMap { data in
+            data.int("scid").map { Criterion(id: $0, name: data.str("name")) }
+        }
+        if let offered { criteria[sid] = offered }
+        guard scope == .loading(source: sid, kept: kept) else { return }  // chosen away meanwhile
+        scope = .ready(source: sid, criterion: Self.pick(offered ?? [], keeping: kept))
+    }
+
+    func pickCriterion(_ criterion: Int) {
+        guard case .ready(let source, _) = scope else { return }
+        scope = .ready(source: source, criterion: criterion)
+    }
+
+    /// The kind kept when offered, else Track (scid 3), else the first; kept
+    /// when nothing is known, and the service will say if it does not fit.
+    static func pick(_ offered: [Criterion], keeping kept: Int) -> Int {
+        (offered.first { $0.id == kept } ?? offered.first { $0.id == 3 } ?? offered.first)?.id ?? kept
+    }
+
+    /// A signed-in service, through the HEOS account: the speaker searches,
+    /// and plays what it found itself. Tracks found are kept for a week.
     func search(_ raw: String) async {
         let query = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         searchSequence += 1
@@ -1110,32 +1288,29 @@ final class AppModel {
             searchState = .idle
             return
         }
-        let key = SearchCache.key(10, query)
-        if let cached = searches.get(key) {
-            searchState = .found(query: query, hits: cached)
+        guard case .ready(let sid, let scid) = scope else { return }  // searched again once ready
+        let service = sources.first { $0.id == sid }?.name ?? "TIDAL"
+        // Only tracks fit the file heos-ui shares; folders are asked for each time.
+        let key = scid == 3 ? SearchCache.key(sid, query) : nil
+        if let key, let cached = searches.get(key) {
+            searchState = .found(query: query, results: cached.enumerated().map { Entry($1, at: $0) })
             return
         }
         guard query.count <= 128 else {
-            searchState = .failed(query: query, reason: "TIDAL: a search is 128 characters at most")
+            searchState = .failed(query: query, reason: "\(service): a search is 128 characters at most")
             return
         }
-        searchState = .running(query: query, id: id, shown: hits)
+        searchState = .running(query: query, id: id, shown: results)
         do {
             let reply = try await client().command(
-                "browse/search", ["sid": "10", "search": query, "scid": "3", "range": "0,19"])
-            let found = reply.list.compactMap { item -> Hit? in
-                guard item.str("playable") == "yes", !item.str("mid").isEmpty else { return nil }
-                let name = item.str("name")
-                return Hit(
-                    source: 10, service: "TIDAL", mid: item.str("mid"), title: name.removingPercentEncoding ?? name,
-                    artist: item.str("artist"), album: item.str("album"), image: item.str("image_url"))
-            }
-            searches.put(key, found)
+                "browse/search", ["sid": "\(sid)", "search": query, "scid": "\(scid)", "range": "0,49"])
+            let found = reply.list.enumerated().compactMap { Entry($1, source: sid, at: $0) }
+            if let key { searches.put(key, found.compactMap { Hit($0, service: service) }) }
             guard case .running(_, id, _) = searchState else { return }  // a newer search took over
-            searchState = .found(query: query, hits: found)
+            searchState = .found(query: query, results: found)
         } catch {
             guard case .running(_, id, _) = searchState else { return }
-            searchState = .failed(query: query, reason: "TIDAL: " + Self.searchFailure(error))
+            searchState = .failed(query: query, reason: "\(service): " + Self.searchFailure(error))
         }
     }
 
@@ -1148,18 +1323,28 @@ final class AppModel {
 
     // MARK: account
 
-    /// The sources signing in turns on, the ones the CLI protocol can drive.
+    /// The account, and the services signing in turns on.
     func refreshAccount() async {
         guard let heos else { return }
         if let reply = try? await heos.command("system/check_account") { account = Account(reply.params) }
-        let drivable: Set = [1, 2, 3, 5, 6, 7, 9, 10, 1024]
-        guard let reply = try? await heos.command("browse/get_music_sources", ["refresh": "on"]) else { return }
+        await loadSources(refresh: true)
+    }
+
+    /// The sources the CLI protocol can drive: services, HEOS playlists and
+    /// media servers. A search on a service that went away moves to another.
+    func loadSources(refresh: Bool = false) async {
+        guard let heos else { return }
+        let drivable: Set = [1, 2, 3, 5, 6, 7, 9, 10, 1024, 1025]
+        let params = refresh ? ["refresh": "on"] : [:]
+        guard let reply = try? await heos.command("browse/get_music_sources", params) else { return }
         sources = reply.list.compactMap { data in
             guard let id = data.int("sid"), drivable.contains(id) else { return nil }
+            let name = [10: "TIDAL", 1025: "HEOS Playlists"][id] ?? data.str("name")
             return Source(
-                id: id, name: data.str("name"), available: data.str("available") == "true",
-                account: data.str("service_username"))
-        }.sorted { $0.name < $1.name }
+                id: id, name: name, available: data.str("available") == "true", account: data.str("service_username"))
+        }.sorted { ($0.id < 1024 ? 0 : 1, $0.name) < ($1.id < 1024 ? 0 : 1, $1.name) }  // services first
+        let source = searchable.contains { $0.id == searchSource } ? searchSource : searchable.first?.id
+        if let source { await chooseSearch(source: source) }
     }
 
     func signIn(_ email: String, _ password: String) async {

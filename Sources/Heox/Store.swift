@@ -168,7 +168,8 @@ final class Library {
 
 // MARK: - Search cache
 
-/// One track a search found: a media id on the service, not a URL.
+/// One track a search found, as searches.json keeps it: a media id on the
+/// service, not a URL.
 struct Hit: Codable, Hashable, Identifiable, Sendable {
     var source: Int
     var service: String
@@ -178,6 +179,29 @@ struct Hit: Codable, Hashable, Identifiable, Sendable {
     var album: String
     var image: String
     var id: String { "\(source):\(mid)" }
+}
+
+extension Hit {
+    init?(_ entry: Entry, service: String) {
+        guard case .track(let mid) = entry.kind else { return nil }
+        self.init(
+            source: entry.source, service: service, mid: mid, title: entry.name, artist: entry.artist,
+            album: entry.album, image: entry.image)
+    }
+}
+
+extension Entry {
+    /// A track an earlier search found, as the search would list it now.
+    init(_ hit: Hit, at index: Int) {
+        id = "\(hit.source)//\(index)"
+        source = hit.source
+        parent = ""
+        kind = .track(mid: hit.mid)
+        name = hit.title
+        artist = hit.artist
+        album = hit.album
+        image = hit.image
+    }
 }
 
 /// What searches found, for a week and between runs, in searches.json next to

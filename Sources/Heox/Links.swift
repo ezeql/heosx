@@ -387,6 +387,9 @@ final class StreamServer: @unchecked Sendable {
         let conversion = Conversion(
             id: id, file: file, size: Int(duration * Double(Self.bytesPerSecond)), process: process)
         process.terminationHandler = { conversion.finish(failed: $0.terminationStatus != 0) }
+        // The speaker asks for it before ffmpeg is done probing the playlist,
+        // a second or more: it must find a file, empty for now, to wait on.
+        FileManager.default.createFile(atPath: file.path, contents: nil)
         try process.run()
         lock.withLock { conversions[click] = conversion }
         return id

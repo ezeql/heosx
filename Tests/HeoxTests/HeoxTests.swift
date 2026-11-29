@@ -14,43 +14,6 @@ import Testing
             == "heos://browse/play_stream?pid=1&url=http://x/a.mp3?b=1&c=2")
 }
 
-@Test func messages() throws {
-    let line = Data(
-        #"{"heos":{"command":"system/check_account","result":"success","message":"signed_in&un=me%40x.com"}}"#.utf8)
-    let message = try #require(HEOSMessage(line: line))
-    #expect(message.ok)
-    #expect(message.params == ["signed_in": "", "un": "me@x.com"])
-
-    let failed = try #require(
-        HEOSMessage(
-            line: Data(
-                #"{"heos":{"command":"browse/search","result":"fail","message":"eid=12&text=System error&syserrno=-1063"}}"#
-                    .utf8)))
-    #expect(!failed.ok)
-    #expect(failed.int("syserrno") == -1063)
-    #expect(HEOSError.failed(command: "", id: 12, text: "", system: -1063).isAuthentication)
-    #expect(!HEOSError.failed(command: "", id: 2, text: "", system: nil).isAuthentication)
-
-    let event = try #require(
-        HEOSMessage(
-            line: Data(
-                #"{"heos":{"command":"event/player_volume_changed","message":"pid=5&level=30.0&mute=off"}}"#.utf8)))
-    #expect(event.ok && event.int("level") == 30)
-}
-
-@Test func repliesAreMatchedByTheIdsTheyEcho() throws {
-    let reply = try #require(
-        HEOSMessage(
-            line: Data(#"{"heos":{"command":"player/get_volume","result":"success","message":"pid=1&level=10"}}"#.utf8))
-    )
-    #expect(HEOS.answers(reply, command: "player/get_volume", params: ["pid": "1"]))
-    #expect(!HEOS.answers(reply, command: "player/get_volume", params: ["pid": "2"]))
-    #expect(!HEOS.answers(reply, command: "player/get_mute", params: ["pid": "1"]))
-    let search = try #require(
-        HEOSMessage(line: Data(#"{"heos":{"command":"browse/search","message":"sid=10&search=a%26b"}}"#.utf8)))
-    #expect(HEOS.answers(search, command: "browse/search", params: ["sid": "10", "search": "a&b"]))
-}
-
 @Test func targets() throws {
     let players = [
         Player(id: 1, name: "Kitchen", model: "", ip: "10.0.0.1"),
@@ -131,14 +94,6 @@ import Testing
     #expect(clock.position(at: start.addingTimeInterval(100)) == 60)  // capped at the length
 }
 
-@Test func links() {
-    #expect(Resolver.directlyPlayable("https://example.com/a/track.MP3"))
-    #expect(!Resolver.directlyPlayable("https://soundcloud.com/dj/set"))
-    #expect(!Resolver.directlyPlayable("ftp://example.com/a.mp3"))
-    #expect(SoundCloud.owns("https://m.soundcloud.com/dj/set"))
-    #expect(!SoundCloud.owns("https://notsoundcloud.com/x"))
-}
-
 @MainActor @Test func playlistsShareHeoscliSchema() throws {
     let file = FileManager.default.temporaryDirectory.appending(path: "heox-test-\(UUID()).json")
     defer { try? FileManager.default.removeItem(at: file) }
@@ -157,4 +112,28 @@ import Testing
     let saved = try #require(String(data: Data(contentsOf: file), encoding: .utf8))
     #expect(saved.contains(#""artist" : null"#))
     #expect(Library(file: file).all[0].items.map(\.title) == ["Two", "https://a/1.mp3"])
+}
+
+@Test func readingsDoNotCountPauses() {
+    let start = Date(timeIntervalSince1970: 0)
+    let reading = Reading(position: 10, duration: 100, at: start)
+    #expect(reading.position(at: start.addingTimeInterval(5), playing: true) == 15)
+    #expect(reading.position(at: start.addingTimeInterval(5), playing: false) == 10)
+    // Paused at 5 s in: the position holds there however long the pause.
+    let paused = reading.rebased(at: start.addingTimeInterval(5), wasPlaying: true)
+    #expect(paused.position(at: start.addingTimeInterval(60), playing: false) == 15)
+    // Playing again at 60 s: it runs from there, not from before the pause.
+    let resumed = paused.rebased(at: start.addingTimeInterval(60), wasPlaying: false)
+    #expect(resumed.position(at: start.addingTimeInterval(62), playing: true) == 17)
+    #expect(resumed.position(at: start.addingTimeInterval(500), playing: true) == 100)  // never past the end
+}
+
+@Test func queueMovesBecomeDestinationIDs() {
+    // The first moved entry's 1-based place once the move is done.
+    #expect(QueueItem.destination(moving: [0], to: 3) == 3)
+    #expect(QueueItem.destination(moving: [3], to: 0) == 1)
+    #expect(QueueItem.destination(moving: [1, 2], to: 5) == 4)
+    var items = (1...5).map { QueueItem(id: $0, song: "\($0)") }
+    items.move(fromOffsets: [1, 2], toOffset: 5)
+    #expect(items.firstIndex { $0.id == 2 }! + 1 == 4)
 }

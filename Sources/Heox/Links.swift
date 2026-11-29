@@ -316,8 +316,15 @@ actor SoundCloud {
 /// the size known before the first byte exists: the speaker sees an ordinary
 /// file, with a length and byte ranges for seeking.
 final class StreamServer: @unchecked Sendable {
+    /// Not listening until the first conversion; from then on, one listener,
+    /// which every caller waits on while it starts.
+    private enum Listening {
+        case idle
+        case listening(Task<NWListener, Error>)
+    }
+
     private let lock = NSLock()
-    private var listener: NWListener?
+    private var listening = Listening.idle
     private var current: Conversion?
 
     /// 192 kbit/s. Without ID3 or Xing headers a CBR stream is nothing but frames.
@@ -325,9 +332,24 @@ final class StreamServer: @unchecked Sendable {
 
     /// The port the speaker reaches this Mac on, listening on first use.
     func port() async throws -> UInt16 {
-        if let port = lock.withLock({ listener?.port?.rawValue }) { return port }
+        let starting: Task<NWListener, Error> = lock.withLock {
+            if case .listening(let task) = listening { return task }
+            let serve: @Sendable (NWConnection) -> Void = { [weak self] in self?.serve($0) }
+            let task = Task { try await Self.listen(serve) }
+            listening = .listening(task)
+            return task
+        }
+        do {
+            return try await starting.value.port?.rawValue ?? 0
+        } catch {
+            lock.withLock { listening = .idle }  // the next conversion tries again
+            throw error
+        }
+    }
+
+    private static func listen(_ serve: @escaping @Sendable (NWConnection) -> Void) async throws -> NWListener {
         let listener = try NWListener(using: .tcp)
-        listener.newConnectionHandler = { [weak self] connection in self?.serve(connection) }
+        listener.newConnectionHandler = serve
         let once = Once()
         try await withCheckedThrowingContinuation { (ready: CheckedContinuation<Void, Error>) in
             listener.stateUpdateHandler = { state in
@@ -339,8 +361,7 @@ final class StreamServer: @unchecked Sendable {
             }
             listener.start(queue: .global())
         }
-        lock.withLock { self.listener = listener }
-        return listener.port?.rawValue ?? 0
+        return listener
     }
 
     /// Starts converting playlist and returns the id it is served under. Only
@@ -424,7 +445,8 @@ final class StreamServer: @unchecked Sendable {
 
             var position = range.lowerBound
             while position < range.upperBound {
-                let (done, failed) = conversion.state
+                // The phase before the size: once finished, what is written is all there will be.
+                let phase = conversion.phase
                 let written = conversion.written
                 let chunk: Data
                 if position < written {
@@ -435,15 +457,18 @@ final class StreamServer: @unchecked Sendable {
                         !read.isEmpty
                     else { return }
                     chunk = read
-                } else if failed {
-                    return  // hours of silence would read as a silent speaker; a cut connection stops it
-                } else if done {
-                    // ffmpeg came up short of the promised size: zeros, which decoders skip.
-                    chunk = Data(count: min(1 << 16, range.upperBound - position))
                 } else {
-                    // ponytail: polls for ffmpeg output every 50 ms; it runs 15x real time, so rarely waits.
-                    try? await Task.sleep(for: .milliseconds(50))
-                    continue
+                    switch phase {
+                    case .failed:
+                        return  // hours of silence would read as a silent speaker; a cut connection stops it
+                    case .finished:
+                        // ffmpeg came up short of the promised size: zeros, which decoders skip.
+                        chunk = Data(count: min(1 << 16, range.upperBound - position))
+                    case .converting:
+                        // ponytail: polls for ffmpeg output every 50 ms; it runs 15x real time, so rarely waits.
+                        try? await Task.sleep(for: .milliseconds(50))
+                        continue
+                    }
                 }
                 guard await Self.send(connection, chunk) else { return }
                 position += chunk.count
@@ -493,15 +518,19 @@ final class StreamServer: @unchecked Sendable {
     }
 }
 
-/// One conversion in progress: the file ffmpeg writes, and whether it stopped.
+/// One conversion: the file ffmpeg writes, and how far ffmpeg got.
 final class Conversion: @unchecked Sendable {
+    /// Writing, then done for good one way or the other. Stopping it counts
+    /// as failing: whoever still reads must not get padding for it.
+    enum Phase: Equatable { case converting, finished, failed }
+
     let id: String
     let file: URL
     /// What the speaker is told: the duration at the bitrate.
     let size: Int
     private let process: Process
     private let lock = NSLock()
-    private var done = false, failed = false
+    private var current = Phase.converting
 
     init(id: String, file: URL, size: Int, process: Process) {
         self.id = id
@@ -510,14 +539,14 @@ final class Conversion: @unchecked Sendable {
         self.process = process
     }
 
-    var state: (done: Bool, failed: Bool) { lock.withLock { (done, failed) } }
+    var phase: Phase { lock.withLock { current } }
     var written: Int { (try? FileManager.default.attributesOfItem(atPath: file.path)[.size] as? Int) ?? 0 }
 
+    /// The first ending sticks: ffmpeg exiting after a stop is still a stop.
     func finish(failed: Bool) {
         lock.withLock {
-            guard !done else { return }
-            done = true
-            self.failed = failed
+            guard current == .converting else { return }
+            current = failed ? .failed : .finished
         }
     }
 

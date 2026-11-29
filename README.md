@@ -10,9 +10,12 @@ Swift. No dependencies beyond the SDK.
 Website: <https://heox.chech.app>
 
 It plays links (direct audio, SoundCloud, anything yt-dlp knows), searches
-TIDAL through the HEOS account, shows what the playing track really is
-(`MAX · FLAC · 24-bit · 96 kHz`), seeks over UPnP, sets volume and mute, groups
-and ungroups, keeps playlists of links, and signs the HEOS account in and out.
+TIDAL through the HEOS account, plays HEOS favorites and what played lately,
+shows what the playing track really is (`MAX · FLAC · 24-bit · 96 kHz`), seeks
+over UPnP, shuffles and repeats, shows and edits the speaker's queue, sets
+volume and mute within the limit set in the HEOS app, groups speakers any way,
+keeps playlists of links, and signs the HEOS account in and out. The media keys
+and Now Playing in Control Center drive it too.
 
 State lives in `~/.config/heoscli/`, in the same files and formats heoscli and
 heos-ui use: `config.toml` (only the `host` line is touched), `playlists.json`,
@@ -32,7 +35,7 @@ ffmpeg along. The link puts it in Applications, where upgrades follow it.
 
 ```sh
 make run    # build, bundle into .build/debug/Heox.app, run with logs here
-make test   # swift test
+make test   # unit tests, then the app end to end against a simulated speaker
 make lint   # swift-format, then SwiftLint in Docker
 make format # rewrite the layout with swift-format
 make app CONFIG=release && cp -R .build/release/Heox.app /Applications
@@ -53,12 +56,23 @@ On macOS:
 
 | File | What it does |
 |---|---|
-| `HEOS.swift` | The CLI protocol on port 1255: one command in flight, replies matched by name and echoed ids, events, debounce, heartbeat, reconnect with backoff. |
-| `Network.swift` | Discovery (Denon SSDP target, then a /24 sweep of port 1255), the remembered host, and UPnP: seek and the track's DIDL-Lite for quality. |
+| `HEOS.swift` | The CLI protocol on port 1255: one command on the wire at a time, replies matched by name and echoed ids, events, debounce, heartbeat, reconnect with backoff. |
+| `Network.swift` | Discovery (Denon SSDP target, then a /24 sweep of port 1255), the remembered host, and UPnP: seek, the track's DIDL-Lite for quality and position, and the volume limit. |
 | `Links.swift` | Link resolution (SoundCloud's web-player API, yt-dlp fallback) and the HLS conversion: ffmpeg writes a CBR MP3 whose size is known up front, served under `/stream/` with byte ranges. |
 | `Store.swift` | The shared files: playlists, search cache. |
-| `Model.swift` | State kept current by events, target resolution, position clock, quality badge, every action. |
-| `Views.swift` | The window. |
+| `Model.swift` | State kept current by events, target resolution, position, quality badge, queue, favorites and history, every action. |
+| `Remote.swift` | The Mac's side: media keys and Now Playing, Space for play/pause, and reconnecting on wake or when the network comes back. |
+| `Views.swift`, `Tabs.swift` | The window, the Playback menu, and the Search, Queue, Speakers, Playlists and Account tabs. |
+
+Every state machine is an enum, with its transitions in one place: the
+connection (`HEOS.Link`: idle, open, retrying, closed), the app's
+(`AppModel.Status`: searching, connecting, online, reconnecting, rediscovering,
+failed), the HLS conversion (`Conversion.Phase`), the position clock, and what is
+loading (`Loadable`). After 15 seconds of failed retries the app looks for the
+speakers again, since a power cut can give them new addresses.
+
+Keys: Space plays and pauses, ⌘→ and ⌘← skip, ⌘↑ and ⌘↓ set the volume (all
+of them leave a field being typed in alone), ⌘F searches.
 
 Which speaker the controls act on: the one picked under Speakers, otherwise the
 biggest group, otherwise the only speaker. The Account tab picks the device the app

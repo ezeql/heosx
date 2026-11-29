@@ -90,24 +90,37 @@ actor HEOS {
         case message(HEOSMessage)
     }
 
+    /// The socket's life. Open, it has a heartbeat; dropped, a loop backs off
+    /// and reconnects; closed is final.
+    private enum Link {
+        case idle
+        case open(NWConnection, heartbeat: Task<Void, Never>)
+        case retrying(Task<Void, Never>)
+        case closed
+    }
+
+    /// The protocol has no sequence ids, so one command is on the wire at a
+    /// time and its reply is recognized by name and by the ids it echoes.
+    /// Whoever holds the gate hands it straight to the next in line.
+    private enum Gate {
+        case free
+        case held(waiting: [CheckedContinuation<Void, Never>])
+    }
+
     nonisolated let host: String
+    nonisolated let port: UInt16
     /// Every (re)connection, every drop and every device event, in socket order.
     nonisolated let events: AsyncStream<Event>
     private let sink: AsyncStream<Event>.Continuation
 
-    private var connection: NWConnection?
-    private var buffer = Data()
-    private var closed = false
-    private var lastActivity = Date()
-    private var heartbeat: Task<Void, Never>?
-    private var debouncers: [String: Task<Void, Never>] = [:]
-
-    // The protocol has no sequence ids, so one command is in flight at a time
-    // and its reply is recognized by name and by the ids it echoes.
-    private var busy = false
-    private var queue: [CheckedContinuation<Void, Never>] = []
+    private var link = Link.idle
+    private var gate = Gate.free
+    /// The command waiting for its reply, if one is.
     private var pending: Pending?
     private var sequence = 0
+    private var buffer = Data()
+    private var lastActivity = Date()
+    private var debouncers: [String: Task<Void, Never>] = [:]
 
     private struct Pending {
         let id: Int
@@ -116,31 +129,55 @@ actor HEOS {
         let reply: CheckedContinuation<HEOSMessage, Error>
     }
 
-    init(host: String) {
+    init(host: String, port: UInt16 = 1255) {
         self.host = host
+        self.port = port
         (events, sink) = AsyncStream.makeStream()
     }
 
     func connect() async throws {
-        attach(try await Net.open(host, port: 1255, timeout: 15))
+        guard case .idle = link else { return }
+        attach(try await Net.open(host, port: port, timeout: 15))
     }
 
     /// Closes for good: no reconnect, and the event stream ends.
     func close() {
-        closed = true
-        heartbeat?.cancel()
-        connection?.cancel()
-        connection = nil
+        switch link {
+        case .open(let connection, let heartbeat):
+            heartbeat.cancel()
+            connection.cancel()
+        case .retrying(let loop):
+            loop.cancel()
+        case .idle, .closed:
+            break
+        }
+        link = .closed
         fail(pending?.id ?? -1, HEOSError.notConnected)
         sink.finish()
     }
 
+    /// After sleep or a network change. An open socket may be dead without
+    /// knowing it, so it is asked at once; a backoff grown long starts over.
+    func revive() {
+        switch link {
+        case .open(let connection, _):
+            Task { await probe(connection, timeout: .seconds(3)) }
+        case .retrying(let loop):
+            loop.cancel()
+            retry(after: 0)
+        case .idle, .closed:
+            break
+        }
+    }
+
     // MARK: commands
 
-    func command(_ name: String, _ params: [String: String] = [:]) async throws -> HEOSMessage {
+    func command(_ name: String, _ params: [String: String] = [:], timeout: Duration = .seconds(15)) async throws
+        -> HEOSMessage
+    {
         await acquire()
         defer { release() }
-        guard let connection else { throw HEOSError.notConnected }
+        guard case .open(let connection, _) = link else { throw HEOSError.notConnected }
         sequence += 1
         let id = sequence
         lastActivity = Date()
@@ -154,7 +191,7 @@ actor HEOS {
                     Task { await self?.drop(connection) }
                 })
             Task { [weak self] in
-                try? await Task.sleep(for: .seconds(15))
+                try? await Task.sleep(for: timeout)
                 await self?.fail(id, HEOSError.timeout(name))
             }
         }
@@ -194,15 +231,21 @@ actor HEOS {
     }
 
     private func acquire() async {
-        if !busy {
-            busy = true
+        guard case .held(let waiting) = gate else {
+            gate = .held(waiting: [])
             return
         }
-        await withCheckedContinuation { queue.append($0) }
+        await withCheckedContinuation { gate = .held(waiting: waiting + [$0]) }
     }
 
     private func release() {
-        if queue.isEmpty { busy = false } else { queue.removeFirst().resume() }
+        guard case .held(var waiting) = gate, !waiting.isEmpty else {
+            gate = .free
+            return
+        }
+        let next = waiting.removeFirst()
+        gate = .held(waiting: waiting)
+        next.resume()
     }
 
     private func fail(_ id: Int, _ error: Error) {
@@ -214,16 +257,18 @@ actor HEOS {
     // MARK: the socket
 
     private func attach(_ connection: NWConnection) {
-        self.connection = connection
+        if case .closed = link {
+            connection.cancel()
+            return
+        }
         buffer = Data()
         lastActivity = Date()
         connection.stateUpdateHandler = { [weak self] state in
             if case .failed = state { Task { await self?.drop(connection) } }
         }
+        link = .open(connection, heartbeat: Task { [weak self] in await self?.beat(connection) })
         receive(connection)
         sink.yield(.connected)
-        heartbeat?.cancel()
-        heartbeat = Task { [weak self] in await self?.beat() }
     }
 
     private nonisolated func receive(_ connection: NWConnection) {
@@ -234,7 +279,7 @@ actor HEOS {
 
     // Only one receive is outstanding at a time, so lines arrive in order.
     private func received(_ data: Data?, from connection: NWConnection, end: Bool) {
-        guard connection === self.connection else { return }
+        guard case .open(let current, _) = link, current === connection else { return }
         if let data, !data.isEmpty {
             buffer.append(data)
             lastActivity = Date()
@@ -262,16 +307,19 @@ actor HEOS {
 
     private static let debounced: Set = [
         "event/sources_changed", "event/players_changed", "event/groups_changed", "event/user_changed",
+        "event/player_queue_changed",
     ]
 
-    /// System-wide events come in bursts, and only the last of one matters.
+    /// System-wide events, and a queue being edited, come in bursts: only the
+    /// last of one (per speaker) matters.
     private func event(_ message: HEOSMessage) {
         guard Self.debounced.contains(message.command) else {
             sink.yield(.message(message))
             return
         }
-        debouncers[message.command]?.cancel()
-        debouncers[message.command] = Task { [sink] in
+        let key = message.command + (message.params["pid"] ?? "")
+        debouncers[key]?.cancel()
+        debouncers[key] = Task { [sink] in
             try? await Task.sleep(for: .seconds(1))
             if !Task.isCancelled { sink.yield(.message(message)) }
         }
@@ -279,35 +327,51 @@ actor HEOS {
 
     /// A quiet connection gets a heartbeat. One that does not answer it is dead,
     /// which is what a Mac waking from sleep usually has.
-    private func beat() async {
+    private func beat(_ connection: NWConnection) async {
         while !Task.isCancelled {
             try? await Task.sleep(for: .seconds(10))
-            guard let connection, Date().timeIntervalSince(lastActivity) >= 10 else { continue }
-            do { _ = try await command("system/heart_beat") } catch HEOSError.timeout { drop(connection) } catch {}
+            guard !Task.isCancelled, Date().timeIntervalSince(lastActivity) >= 10 else { continue }
+            await probe(connection, timeout: .seconds(15))
         }
     }
 
-    private func drop(_ connection: NWConnection) {
-        guard connection === self.connection else { return }
-        connection.cancel()
-        self.connection = nil
-        heartbeat?.cancel()
-        fail(pending?.id ?? -1, HEOSError.notConnected)
-        sink.yield(.disconnected)
-        if !closed { Task { await reconnect() } }
+    private func probe(_ connection: NWConnection, timeout: Duration) async {
+        do {
+            _ = try await command("system/heart_beat", timeout: timeout)
+        } catch HEOSError.timeout {
+            drop(connection)
+        } catch {}
     }
 
-    /// Back off from a second, doubling up to ten minutes, forever.
-    private func reconnect() async {
-        var delay = 1.0
-        while !closed {
+    private func drop(_ connection: NWConnection) {
+        guard case .open(let current, let heartbeat) = link, current === connection else { return }
+        heartbeat.cancel()
+        connection.cancel()
+        fail(pending?.id ?? -1, HEOSError.notConnected)
+        sink.yield(.disconnected)
+        retry(after: 1)
+    }
+
+    private func retry(after delay: Double) {
+        link = .retrying(Task { [weak self] in await self?.reconnect(from: delay) })
+    }
+
+    /// Back off from the first delay, doubling up to ten minutes, until it
+    /// connects or the loop is cancelled (closed, or revived to start over).
+    private func reconnect(from first: Double) async {
+        var delay = first
+        while !Task.isCancelled {
             try? await Task.sleep(for: .seconds(delay))
-            guard !closed else { return }
-            if let connection = try? await Net.open(host, port: 1255, timeout: 15) {
-                if closed { connection.cancel() } else { attach(connection) }
+            guard !Task.isCancelled else { return }
+            if let connection = try? await Net.open(host, port: port, timeout: 15) {
+                guard !Task.isCancelled, case .retrying = link else {
+                    connection.cancel()
+                    return
+                }
+                attach(connection)
                 return
             }
-            delay = min(delay * 2, 600)
+            delay = min(max(delay, 1) * 2, 600)
         }
     }
 }

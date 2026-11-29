@@ -105,8 +105,8 @@ final class Once: @unchecked Sendable {
 
 // MARK: - UPnP
 
-/// The speaker's UPnP renderer knows two things HEOS does not say: how to
-/// seek, and what the playing track really is. One SOAP call each.
+/// The speaker's UPnP services know what HEOS does not say: how to seek, what
+/// the playing track really is, and the volume ceiling. One SOAP call each.
 enum UPnP {
     struct Track: Equatable {
         var title = ""
@@ -124,7 +124,21 @@ enum UPnP {
     static func nowPlaying(_ host: String, timeout: TimeInterval) async -> Track? {
         let body =
             #"<u:GetPositionInfo xmlns:u="urn:schemas-upnp-org:service:AVTransport:1"><InstanceID>0</InstanceID></u:GetPositionInfo>"#
-        return await soap(host, "GetPositionInfo", body, timeout: timeout).map(parseTrack)
+        return await transport(host, "GetPositionInfo", body, timeout: timeout).map(parseTrack)
+    }
+
+    /// The volume ceiling set in the HEOS app, on the same 0–100 scale. It is
+    /// Denon's own ACT service, which the CLI protocol never mentions.
+    static func volumeLimit(_ host: String, timeout: TimeInterval) async -> Int? {
+        let service = "urn:schemas-denon-com:service:ACT:1"
+        let body = #"<u:GetVolumeLimit xmlns:u="\#(service)"></u:GetVolumeLimit>"#
+        let answer = await soap(
+            "http://\(host):60006/ACT/control", service: service, "GetVolumeLimit", body, timeout: timeout)
+        return answer.flatMap(limit)
+    }
+
+    static func limit(in answer: String) -> Int? {
+        match(#"<VolumeLimit>\s*(\d+)\s*<"#, answer).flatMap { Int($0) }.map { min($0, 100) }
     }
 
     /// The HEOS protocol has no seek at all; this is the only route. Measured
@@ -135,7 +149,7 @@ enum UPnP {
         let body =
             #"<u:Seek xmlns:u="urn:schemas-upnp-org:service:AVTransport:1"><InstanceID>0</InstanceID><Unit>REL_TIME</Unit>"#
             + "<Target>\(target)</Target></u:Seek>"
-        guard let answer = await soap(host, "Seek", body, timeout: timeout) else { return false }
+        guard let answer = await transport(host, "Seek", body, timeout: timeout) else { return false }
         // A SOAP fault comes back with status 200, so a reply is not a seek.
         return !answer.contains("UPnPError") && !answer.contains("s:Fault")
     }
@@ -168,14 +182,23 @@ enum UPnP {
             .replacingOccurrences(of: "&amp;", with: "&")
     }
 
-    private static func soap(_ host: String, _ action: String, _ body: String, timeout: TimeInterval) async -> String? {
+    private static func transport(_ host: String, _ action: String, _ body: String, timeout: TimeInterval) async
+        -> String?
+    {
         let base = "http://\(host):60006"
-        let path = await controlPath(base, timeout: timeout)
-        guard let url = URL(string: base + path) else { return nil }
+        return await soap(
+            base + (await controlPath(base, timeout: timeout)), service: "urn:schemas-upnp-org:service:AVTransport:1",
+            action, body, timeout: timeout)
+    }
+
+    private static func soap(
+        _ address: String, service: String, _ action: String, _ body: String, timeout: TimeInterval
+    ) async -> String? {
+        guard let url = URL(string: address) else { return nil }
         var request = URLRequest(url: url, timeoutInterval: timeout)
         request.httpMethod = "POST"
         request.setValue(#"text/xml; charset="utf-8""#, forHTTPHeaderField: "Content-Type")
-        request.setValue(#""urn:schemas-upnp-org:service:AVTransport:1#\#(action)""#, forHTTPHeaderField: "SOAPAction")
+        request.setValue(#""\#(service)#\#(action)""#, forHTTPHeaderField: "SOAPAction")
         request.httpBody = Data(
             (#"<?xml version="1.0"?><s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" s:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/"><s:Body>"#
                 + body + "</s:Body></s:Envelope>").utf8)
@@ -210,25 +233,27 @@ enum Discovery {
         var reachable = false
     }
 
-    /// The remembered speaker if it still answers, otherwise whatever a search
-    /// finds, which is then remembered so the next start is instant again.
+    /// The speaker found or talked to last, if it still answers, otherwise the
+    /// first a search finds. The search runs either way, alongside: with the
+    /// last one gone its answer is ready, with it answering it is only logged.
     static func resolve() async throws -> String {
+        let searching = Task { await search(timeout: 2) }
         if let remembered = configured(), await Net.reachable(remembered, timeout: 1.5) {
+            Task { print("using \(remembered), the last speaker; a search found \(list(await searching.value))") }
             return remembered
         }
-        let found = await search(timeout: 2)
+        let found = await searching.value
         guard let chosen = found.first else {
             throw Failure(
                 "No HEOS speaker found on this network. If they are on, allow Heox under "
                     + "System Settings → Privacy & Security → Local Network, or type the speaker's address.")
         }
-        if found.count > 1 {
-            print(
-                "found \(found.count) speakers, using \(chosen.host) (\(chosen.name)); others: "
-                    + found.dropFirst().map { "\($0.host) (\($0.name))" }.joined(separator: ", "))
-        }
-        remember(chosen.host)
+        print("using \(chosen.host), the first a search found: \(list(found))")
         return chosen.host
+    }
+
+    private static func list(_ devices: [Device]) -> String {
+        devices.isEmpty ? "nothing" : devices.map { "\($0.host) (\($0.name))" }.joined(separator: ", ")
     }
 
     // heoscli's config.toml, shared with the Python tool: only the host line
@@ -243,6 +268,7 @@ enum Discovery {
     }
 
     static func remember(_ host: String) {
+        guard configured() != host else { return }
         let file = Config.url("config.toml")
         let existing = (try? String(contentsOf: file, encoding: .utf8)) ?? ""
         try? Config.write(Data(withHost(existing, host).utf8), to: file)

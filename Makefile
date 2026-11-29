@@ -17,7 +17,8 @@ app:
 	cp Info.plist $(APP)/Contents/Info.plist
 	codesign --force --sign - $(APP)
 
-test:
+# The end-to-end test launches the bundle, so it is built first.
+test: app
 	swift test
 
 SWIFTLINT := ghcr.io/realm/swiftlint:0.65.1

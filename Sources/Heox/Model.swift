@@ -1,13 +1,30 @@
 import Foundation
 import Observation
 
+/// What the speaker last said about where the track is. HEOS reports it about
+/// once a second while playing and never while paused.
+struct Reading: Equatable, Sendable {
+    var position: Double  // seconds
+    var duration: Double  // seconds, more than 0
+    var at: Date
+
+    func position(at date: Date, playing: Bool) -> Double {
+        min(position + (playing ? max(date.timeIntervalSince(at), 0) : 0), duration)
+    }
+
+    /// Anchored again when playback starts or stops, so a pause never counts as played.
+    func rebased(at date: Date, wasPlaying: Bool) -> Reading {
+        Reading(position: position(at: date, playing: wasPlaying), duration: duration, at: date)
+    }
+}
+
 struct NowPlaying: Equatable, Sendable {
     var song = "", artist = "", album = "", image = "", mediaID = ""
     var sourceID: Int?
-    /// Milliseconds, as HEOS reports them; positionAt is when.
-    var position = 0
-    var positionAt: Date?
-    var duration = 0
+    /// The queue entry playing, 1-based like every qid.
+    var queueID: Int?
+    /// Nil until the speaker, or its renderer, gives a position.
+    var reading: Reading?
 
     init() {}
 
@@ -18,7 +35,44 @@ struct NowPlaying: Equatable, Sendable {
         image = data.str("image_url")
         mediaID = data.str("mid")
         sourceID = data.int("sid")
+        queueID = data.int("qid")
     }
+}
+
+enum PlayState: String, Sendable {
+    case play, pause, stop, unknown
+
+    init(heos value: String?) { self = value.flatMap(Self.init(rawValue:)) ?? .unknown }
+}
+
+/// Repeat and shuffle, as the speaker keeps them for its queue.
+struct PlayMode: Equatable, Sendable {
+    enum Repeat: String, Sendable {
+        case off
+        case all = "on_all"
+        case one = "on_one"
+
+        /// The order the button steps through, as in every music app.
+        var next: Repeat {
+            switch self {
+            case .off: .all
+            case .all: .one
+            case .one: .off
+            }
+        }
+    }
+
+    var repeating = Repeat.off
+    var shuffle = false
+
+    init() {}
+
+    init(_ params: [String: String]) {
+        repeating = params["repeat"].flatMap(Repeat.init(rawValue:)) ?? .off
+        shuffle = params["shuffle"] == "on"
+    }
+
+    var params: [String: String] { ["repeat": repeating.rawValue, "shuffle": shuffle ? "on" : "off"] }
 }
 
 struct Player: Identifiable, Equatable, Sendable {
@@ -26,11 +80,14 @@ struct Player: Identifiable, Equatable, Sendable {
     var name: String
     var model: String
     var ip: String
-    var state = "unknown"
+    var state = PlayState.unknown
     var volume = 0
     var muted = false
+    /// The ceiling set in the HEOS app: the speaker never goes above it.
+    var limit = 100
+    var mode = PlayMode()
     var now = NowPlaying()
-    var playing: Bool { state == "play" }
+    var playing: Bool { state == .play }
 }
 
 struct SpeakerGroup: Identifiable, Equatable, Sendable {
@@ -47,6 +104,105 @@ struct Source: Identifiable, Equatable, Sendable {
     var name: String
     var available: Bool
     var account: String
+}
+
+/// One entry of the speaker's play queue.
+struct QueueItem: Identifiable, Equatable, Sendable {
+    /// The qid, which is the entry's 1-based place: every edit renumbers them.
+    let id: Int
+    var song: String
+    var artist: String
+    var album: String
+    var image: String
+
+    init?(_ data: [String: Any]) {
+        guard let qid = data.int("qid") else { return nil }
+        id = qid
+        song = data.str("song")
+        artist = data.str("artist")
+        album = data.str("album")
+        image = data.str("image_url")
+    }
+
+    init(id: Int, song: String) {
+        (self.id, self.song, artist, album, image) = (id, song, "", "", "")
+    }
+
+    /// A SwiftUI move (offsets, and the index they go before) as the dqid
+    /// HEOS wants: the place the first moved entry ends up at.
+    static func destination(moving offsets: IndexSet, to index: Int) -> Int {
+        index - offsets.count(in: 0..<index) + 1
+    }
+}
+
+/// A HEOS favorite or something played lately, to play again.
+struct Pick: Identifiable, Equatable, Sendable {
+    enum Kind: Equatable, Sendable {
+        /// A HEOS favorite, played by its 1-based place in the list.
+        case preset(Int)
+        /// A track, queued from the list it was found in.
+        case track(sid: Int, cid: String)
+        /// A station, streamed from the list it was found in.
+        case station(sid: Int, cid: String)
+    }
+
+    let id: String
+    var name: String
+    var detail: String
+    var image: String
+    var mid: String
+    var kind: Kind
+
+    init?(favorite data: [String: Any], at index: Int) {
+        guard data.str("container") != "yes", data.str("playable") != "no" else { return nil }
+        id = "favorite:\(index)"
+        name = data.str("name")
+        detail = ""
+        image = data.str("image_url")
+        mid = data.str("mid")
+        kind = .preset(index + 1)
+    }
+
+    /// An entry of HEOS's own history (source 1026), under TRACKS or STATIONS.
+    init?(history data: [String: Any], cid: String, at index: Int) {
+        let mid = data.str("mid")
+        guard !mid.isEmpty, data.str("playable") != "no" else { return nil }
+        id = "\(cid):\(index)"
+        name = data.str("name")
+        detail = [data.str("artist"), data.str("album")].filter { !$0.isEmpty }.joined(separator: " · ")
+        image = data.str("image_url")
+        self.mid = mid
+        kind = data.str("type") == "station" ? .station(sid: 1026, cid: cid) : .track(sid: 1026, cid: cid)
+    }
+}
+
+/// What the search pane offers before anything is typed.
+struct Shelf: Equatable, Sendable {
+    var favorites: [Pick] = []
+    var recent: [Pick] = []
+}
+
+/// Something read from the speaker: not asked for yet, on its way (what was
+/// there stays shown meanwhile), there, or why not.
+enum Loadable<Value: Equatable & Sendable>: Equatable, Sendable {
+    case unloaded
+    case loading(previous: Value?)
+    case loaded(Value)
+    case failed(String)
+
+    var value: Value? {
+        switch self {
+        case .loading(let previous): previous
+        case .loaded(let value): value
+        case .unloaded, .failed: nil
+        }
+    }
+
+    var isLoading: Bool {
+        if case .loading = self { true } else { false }
+    }
+
+    mutating func begin() { self = .loading(previous: value) }
 }
 
 /// Where the music plays. A group plays through its leader's pid: there is no
@@ -98,34 +254,53 @@ enum Targets {
     }
 }
 
-/// Times what this app started, for URL streams the firmware cannot time,
-/// discounting pauses. A position the speaker confirms replaces the estimate.
-struct PlaybackClock {
-    var duration: Double  // seconds; 0 when unknown
-    var started = Date()
-    var pausedSince: Date?
-    var pausedTotal: TimeInterval = 0
-
-    mutating func sync(playing: Bool, at now: Date = Date()) {
-        if playing, let since = pausedSince {
-            pausedTotal += now.timeIntervalSince(since)
-            pausedSince = nil
-        } else if !playing, pausedSince == nil {
-            pausedSince = now
-        }
+/// Times what this app started, for URL streams the firmware cannot time.
+/// Running, the position grows from where it was anchored; paused, it holds.
+struct PlaybackClock: Equatable {
+    enum State: Equatable {
+        case running(from: Double, since: Date)
+        case paused(at: Double)
     }
 
-    mutating func anchor(_ position: Double, at now: Date = Date()) {
-        started = now.addingTimeInterval(-position)
-        pausedTotal = 0
-        if pausedSince != nil { pausedSince = now }
+    var duration: Double  // seconds; 0 when unknown
+    private(set) var state: State
+
+    init(duration: Double, started: Date = Date()) {
+        self.duration = duration
+        state = .running(from: 0, since: started)
     }
 
     func position(at now: Date = Date()) -> Double {
-        let paused = pausedTotal + (pausedSince.map { now.timeIntervalSince($0) } ?? 0)
-        let elapsed = max(now.timeIntervalSince(started) - paused, 0)
-        return duration > 0 ? min(elapsed, duration) : elapsed
+        let raw =
+            switch state {
+            case .running(let from, let since): from + max(now.timeIntervalSince(since), 0)
+            case .paused(let at): at
+            }
+        return duration > 0 ? min(raw, duration) : raw
     }
+
+    mutating func sync(playing: Bool, at now: Date = Date()) {
+        switch (state, playing) {
+        case (.running, false): state = .paused(at: position(at: now))
+        case (.paused(let at), true): state = .running(from: at, since: now)
+        case (.running, true), (.paused, false): break
+        }
+    }
+
+    /// A position the speaker confirmed (a seek) replaces the estimate.
+    mutating func anchor(_ position: Double, at now: Date = Date()) {
+        switch state {
+        case .running: state = .running(from: position, since: now)
+        case .paused: state = .paused(at: position)
+        }
+    }
+}
+
+/// Seconds in and the length, and whether that is our own estimate.
+struct Progress: Equatable {
+    var position: Double
+    var duration: Double?
+    var estimated: Bool
 }
 
 /// How the playing track is encoded, badged the way the TIDAL app does it.
@@ -163,88 +338,193 @@ struct Quality: Equatable {
 
 @MainActor @Observable
 final class AppModel {
-    enum Status: Equatable {
-        case idle, searching
+    /// The connection's life, with the client it runs over.
+    enum Status {
+        case idle
+        case searching
         case connecting(String)
-        case connected, reconnecting
+        case online(HEOS)
+        /// Dropped: since then the client retries the same address on its own,
+        /// after `searches` searches elsewhere came to nothing.
+        case reconnecting(HEOS, since: Date, searches: Int)
+        /// Retrying took long enough that the speakers may have new addresses,
+        /// which a power cut and DHCP hand out.
+        case rediscovering(HEOS, searches: Int)
         case failed(String)
+
+        /// How long retrying goes on before the next search: 15 seconds,
+        /// doubling, up to ten minutes, so speakers off all night are not
+        /// looked for across every network twice a minute.
+        static func patience(after searches: Int) -> TimeInterval {
+            min(15 * pow(2, Double(min(searches, 6))), 600)
+        }
     }
 
-    var status = Status.idle
-    private(set) var heos: HEOS?
+    enum Account: Equatable {
+        /// Not asked yet, or the answer is on its way.
+        case unknown
+        case signedOut
+        case signedIn(String)
+
+        init(_ params: [String: String]) {
+            self = params["signed_in"] != nil ? .signedIn(params["un"] ?? "") : .signedOut
+        }
+    }
+
+    enum SearchState: Equatable {
+        case idle
+        /// The last search's hits stay shown until this one answers.
+        case running(query: String, id: Int, shown: [Hit])
+        case found(query: String, hits: [Hit])
+        case failed(query: String, reason: String)
+    }
+
+    enum Pane: Hashable { case search, queue, speakers, playlists, account }
+
+    struct Flash: Equatable {
+        let text: String
+        let error: Bool
+        let id = UUID()
+    }
+
+    /// What this app started, while it plays: the firmware reports a URL as
+    /// "Url Stream" in every field, so its real title only exists here.
+    private struct OwnStream {
+        var title: String
+        var artist: String
+        var image: String
+        var clock: PlaybackClock
+    }
+
+    /// The renderer's answer about the playing track, kept per track.
+    private enum QualityLookup {
+        case idle
+        case asking(key: String)
+        case answered(key: String, quality: Quality?, at: Date)
+    }
+
+    /// Volume while a slider moves: one command on the wire per speaker or
+    /// group, and only the newest level waits behind it.
+    private enum VolumeSend {
+        case idle
+        case sending(next: Int?)
+    }
+
+    private(set) var status = Status.idle
     var players: [Player] = []
     var groups: [SpeakerGroup] = []
-    var username: String?
+    private(set) var account = Account.unknown
     var sources: [Source] = []
     /// The speaker the controls act on; nil works it out from the grouping.
     var pinned: Int?
-    var quality: Quality?
-    var hits: [Hit] = []
-    var searchErrors: [String] = []
-    var searching = false
+    private(set) var searchState = SearchState.idle
+    private(set) var queue = Loadable<[QueueItem]>.unloaded
+    private(set) var shelf = Loadable<Shelf>.unloaded
     var openPlaylist: String?
-    var flash: (text: String, error: Bool, id: UUID)?
+    var flash: Flash?
+    var pane = Pane.search
+    /// Bumped to put the cursor in the search field.
+    private(set) var searchFocus = 0
 
     let library = Library()
     let streams = StreamServer()
     private let soundcloud = SoundCloud()
     private let searches = SearchCache()
-    private var events: Task<Void, Never>?
-    private var ticker: Task<Void, Never>?
-    private var searchSequence = 0
-
-    // What this app started. The firmware reports a URL as "Url Stream" in
-    // every field, so this is the only place its real title exists.
-    private var clock: PlaybackClock?
-    private var known = (title: "", artist: "", image: "")
-    private var qualityKey = ""
-    private var qualityAt = Date.distantPast
-    private var qualityBusy = false
+    @ObservationIgnored private var events: Task<Void, Never>?
+    @ObservationIgnored private var ticker: Task<Void, Never>?
+    @ObservationIgnored private var remote: Remote?
+    @ObservationIgnored private var searchSequence = 0
+    @ObservationIgnored private var volumeSends: [String: VolumeSend] = [:]
+    private var ownStream: OwnStream?
+    private var lookup = QualityLookup.idle
 
     // MARK: derived state
+
+    var heos: HEOS? {
+        switch status {
+        case .online(let heos), .reconnecting(let heos, _, _), .rediscovering(let heos, _): heos
+        case .idle, .searching, .connecting, .failed: nil
+        }
+    }
 
     var target: Target? { try? Targets.resolve(players, groups, pinned: pinned) }
     var shown: Player? { Targets.shown(players, target) }
     /// The speaker the app talks through.
     var via: Int? { players.first { $0.ip == heos?.host }?.id }
+    /// Repeat and shuffle of what the controls act on.
+    var mode: PlayMode? { target.flatMap { target in players.first { $0.id == target.playerID }?.mode } }
 
-    var display: (title: String, artist: String, image: URL?) {
-        guard let now = shown?.now else { return ("Nothing playing", "", nil) }
-        // A URL stream repeats one literal in every field.
-        let isURLStream = Set([now.song, now.artist, now.album].filter { !$0.isEmpty }).count == 1 && !now.song.isEmpty
-        let title = isURLStream && !known.title.isEmpty ? known.title : now.song
-        let artist = isURLStream ? known.artist : now.artist
-        let image = !now.image.isEmpty ? now.image : (isURLStream ? known.image : "")
-        return (title.isEmpty ? "Nothing playing" : title, artist, URL(string: image))
+    var hits: [Hit] {
+        switch searchState {
+        case .running(_, _, let shown): shown
+        case .found(_, let hits): hits
+        case .idle, .failed: []
+        }
     }
 
-    /// Seconds in and the length, from HEOS when it reports one, else from our
-    /// clock (an estimate).
-    func progress(at date: Date) -> (position: Double, duration: Double?, estimated: Bool)? {
+    var searchError: String? {
+        if case .failed(_, let reason) = searchState { reason } else { nil }
+    }
+
+    var searching: Bool {
+        if case .running = searchState { true } else { false }
+    }
+
+    /// Only the answer about the track playing now: a track change hides the last one's at once.
+    var quality: Quality? {
+        guard case .answered(let key, let quality, _) = lookup, key == qualityKey else { return nil }
+        return quality
+    }
+
+    private var qualityKey: String? {
+        guard let shown, !shown.now.song.isEmpty else { return nil }
+        let renderer = Targets.renderer(for: shown, players, groups)
+        guard !renderer.ip.isEmpty else { return nil }
+        return "\(renderer.ip)|\(shown.now.mediaID)|\(shown.now.song)"
+    }
+
+    /// A URL stream repeats one literal in every field.
+    static func isURLStream(_ now: NowPlaying) -> Bool {
+        !now.song.isEmpty && Set([now.song, now.artist, now.album].filter { !$0.isEmpty }).count == 1
+    }
+
+    var display: (title: String, artist: String, album: String, image: URL?) {
+        guard let now = shown?.now, !now.song.isEmpty else { return ("Nothing playing", "", "", nil) }
+        guard Self.isURLStream(now) else { return (now.song, now.artist, now.album, URL(string: now.image)) }
+        let title = ownStream.flatMap { $0.title.isEmpty ? nil : $0.title } ?? now.song
+        let image = !now.image.isEmpty ? now.image : ownStream?.image ?? ""
+        return (title, ownStream?.artist ?? "", "", URL(string: image))
+    }
+
+    /// From HEOS when it reports a length, else from our clock for a stream this app started.
+    func progress(at date: Date) -> Progress? {
         guard let shown else { return nil }
-        let now = shown.now
-        if now.duration > 0 {
-            var position = Double(now.position) / 1000
-            if shown.playing, let at = now.positionAt { position += date.timeIntervalSince(at) }
-            let duration = Double(now.duration) / 1000
-            return (min(position, duration), duration, false)
+        if let reading = shown.now.reading {
+            return Progress(
+                position: reading.position(at: date, playing: shown.playing), duration: reading.duration,
+                estimated: false)
         }
-        guard let clock else { return nil }
-        return (clock.position(at: date), clock.duration > 0 ? clock.duration : nil, true)
+        guard Self.isURLStream(shown.now), let clock = ownStream?.clock else { return nil }
+        return Progress(
+            position: clock.position(at: date), duration: clock.duration > 0 ? clock.duration : nil, estimated: true)
     }
 
     /// The level the master slider shows: the group's own when it is a group.
-    var master: (volume: Int, muted: Bool)? {
+    var master: (volume: Int, muted: Bool, limit: Int)? {
         guard let target else { return nil }
         if let gid = target.groupID, let group = groups.first(where: { $0.id == gid }) {
-            return (group.volume, group.muted)
+            return (group.volume, group.muted, 100)
         }
-        return players.first { $0.id == target.playerID }.map { ($0.volume, $0.muted) }
+        return players.first { $0.id == target.playerID }.map { ($0.volume, $0.muted, $0.limit) }
     }
 
     // MARK: connecting
 
     func start(host: String? = nil) async {
+        switch status {
+        case .idle, .failed: break
+        case .searching, .connecting, .online, .reconnecting, .rediscovering: return
+        }
         if ticker == nil {
             ticker = Task { [weak self] in
                 while !Task.isCancelled {
@@ -253,9 +533,10 @@ final class AppModel {
                 }
             }
         }
+        if remote == nil { remote = Remote(model: self) }
         status = .searching
         do {
-            var chosen = host ?? ""
+            var chosen = (host ?? "").trimmingCharacters(in: .whitespaces)
             if chosen.isEmpty { chosen = try await Discovery.resolve() }
             status = .connecting(chosen)
             try await connect(chosen)
@@ -264,26 +545,52 @@ final class AppModel {
         }
     }
 
+    /// A new client for host; the one before, if any, is closed once this one is
+    /// up. Remembered, so the next start goes straight there.
     private func connect(_ host: String) async throws {
         let next = HEOS(host: host)
         try await next.connect()
+        Discovery.remember(host)
         events?.cancel()
         if let previous = heos { Task { await previous.close() } }
-        heos = next
+        status = .online(next)
         events = Task { [weak self] in
-            for await event in next.events { await self?.handle(event) }
+            for await event in next.events { await self?.handle(event, from: next) }
         }
     }
 
     /// Moves to another device of the same system: each keeps its own HEOS
-    /// sign-in. Remembered for the next start.
+    /// sign-in.
     func talk(through playerID: Int) async {
         guard let player = players.first(where: { $0.id == playerID }), player.ip != heos?.host else { return }
         await run("Talking through \(player.name)") {
             do { try await connect(player.ip) } catch {
                 throw Failure("Could not connect to \(player.ip): \(error.localizedDescription)")
             }
-            Discovery.remember(player.ip)
+        }
+    }
+
+    /// After sleep or a network change: see HEOS.revive.
+    func revive() {
+        guard let heos else { return }
+        Task { await heos.revive() }
+    }
+
+    /// The speakers are searched for again. Found elsewhere, the app moves
+    /// there; found where they were, or not at all, retrying goes on.
+    private func rediscover(from current: HEOS, searches: Int) async {
+        let found = await Discovery.search(timeout: 2).filter(\.reachable)
+        guard case .rediscovering(let still, _) = status, still === current else { return }  // it reconnected
+        guard let moved = found.first, !found.contains(where: { $0.host == current.host }) else {
+            status = .reconnecting(current, since: Date(), searches: searches + 1)
+            await current.revive()
+            return
+        }
+        do {
+            try await connect(moved.host)
+            print("the speakers moved: talking through \(moved.host) now")
+        } catch {
+            status = .reconnecting(current, since: Date(), searches: searches + 1)
         }
     }
 
@@ -294,13 +601,14 @@ final class AppModel {
 
     // MARK: events
 
-    private func handle(_ event: HEOS.Event) async {
+    private func handle(_ event: HEOS.Event, from source: HEOS) async {
+        guard source === heos else { return }  // a client being replaced
         switch event {
         case .connected:
-            status = .connected
+            status = .online(source)
             await reload()
         case .disconnected:
-            status = .reconnecting
+            status = .reconnecting(source, since: Date(), searches: 0)
         case .message(let message):
             await apply(message)
         }
@@ -308,12 +616,12 @@ final class AppModel {
 
     private func reload() async {
         do {
-            _ = try await client().command("system/register_for_change_events", ["enable": "on"])
-            if let account = try? await client().command("system/check_account") {
-                username = account.params["signed_in"] != nil ? account.params["un"] : nil
-            }
+            let heos = try client()
+            _ = try await heos.command("system/register_for_change_events", ["enable": "on"])
+            if let reply = try? await heos.command("system/check_account") { account = Account(reply.params) }
             try await loadPlayers()
             try await loadGroups()
+            if queue != .unloaded { await loadQueue() }
         } catch {
             show(error.localizedDescription, error: true)
         }
@@ -326,12 +634,23 @@ final class AppModel {
             guard let id = data.int("pid") else { continue }
             let pid = ["pid": "\(id)"]
             var player = Player(id: id, name: data.str("name"), model: data.str("model"), ip: data.str("ip"))
-            player.state = try await heos.command("player/get_play_state", pid).params["state"] ?? "unknown"
+            player.state = PlayState(heos: try await heos.command("player/get_play_state", pid).params["state"])
+            player.mode = PlayMode(try await heos.command("player/get_play_mode", pid).params)
             player.now = NowPlaying(try await heos.command("player/get_now_playing_media", pid).object)
             player.volume = try await heos.command("player/get_volume", pid).int("level") ?? 0
             player.muted = try await heos.command("player/get_mute", pid).params["state"] == "on"
             fresh.append(player)
         }
+        let limits = await withTaskGroup(of: (Int, Int?).self) { group in
+            for player in fresh {
+                let (id, ip) = (player.id, player.ip)
+                group.addTask { (id, await UPnP.volumeLimit(ip, timeout: 1)) }
+            }
+            var limits: [Int: Int] = [:]
+            for await (id, limit) in group { limits[id] = limit }
+            return limits
+        }
+        for index in fresh.indices { fresh[index].limit = limits[fresh[index].id] ?? 100 }
         players = fresh.sorted { $0.name < $1.name }
     }
 
@@ -360,9 +679,10 @@ final class AppModel {
         let index = players.firstIndex { $0.id == pid }
         switch message.command {
         case "event/player_state_changed":
-            guard let index, let state = message.params["state"] else { return }
-            players[index].state = state
-            if state == "play" { players[index].now.positionAt = nil }
+            guard let index else { return }
+            let wasPlaying = players[index].playing
+            players[index].state = PlayState(heos: message.params["state"])
+            players[index].now.reading = players[index].now.reading?.rebased(at: Date(), wasPlaying: wasPlaying)
         case "event/player_now_playing_changed":
             // The event carries no data: ask for it.
             guard let pid, let reply = try? await client().command("player/get_now_playing_media", ["pid": "\(pid)"]),
@@ -373,9 +693,20 @@ final class AppModel {
             guard let index, let position = message.int("cur_pos"), let duration = message.int("duration") else {
                 return
             }
-            players[index].now.position = position
-            players[index].now.positionAt = Date()
-            players[index].now.duration = duration
+            // A stream without a length (radio) has no position worth a bar.
+            players[index].now.reading =
+                duration > 0
+                ? Reading(position: Double(position) / 1000, duration: Double(duration) / 1000, at: Date()) : nil
+        case "event/repeat_mode_changed":
+            guard let index, let repeating = message.params["repeat"].flatMap(PlayMode.Repeat.init(rawValue:)) else {
+                return
+            }
+            players[index].mode.repeating = repeating
+        case "event/shuffle_mode_changed":
+            guard let index, let shuffle = message.params["shuffle"] else { return }
+            players[index].mode.shuffle = shuffle == "on"
+        case "event/player_queue_changed":
+            if pid == target?.playerID, queue != .unloaded { await loadQueue() }
         case "event/player_volume_changed":
             guard let index, let level = message.int("level") else { return }
             players[index].volume = level
@@ -391,48 +722,62 @@ final class AppModel {
         case "event/groups_changed":
             try? await loadGroups()
         case "event/user_changed":
-            username = message.params["signed_in"] != nil ? message.params["un"] : nil
+            account = Account(message.params)
         default:
             break
         }
     }
 
-    /// Once a second: pauses stop our clock, and a new track gets its quality.
+    /// Once a second: pauses stop our clock, a long retry looks for the
+    /// speakers elsewhere, Now Playing follows, and a new track gets its quality.
     private func tick() async {
-        clock?.sync(playing: players.contains(where: \.playing))
-        guard let shown, !qualityBusy else { return }
-        let renderer = Targets.renderer(for: shown, players, groups)
-        let media = shown.now
-        guard !renderer.ip.isEmpty, !media.song.isEmpty else {
-            quality = nil
+        ownStream?.clock.sync(playing: players.contains(where: \.playing))
+        if case .reconnecting(let heos, let since, let searches) = status,
+            Date().timeIntervalSince(since) >= Status.patience(after: searches)
+        {
+            status = .rediscovering(heos, searches: searches)
+            Task { await rediscover(from: heos, searches: searches) }
+        }
+        remote?.update()
+        await lookUpQuality()
+    }
+
+    /// A new track is asked about once; a renderer that has not caught up
+    /// with it yet is asked again five seconds later.
+    private func lookUpQuality() async {
+        guard let key = qualityKey, let shown else {
+            lookup = .idle
             return
         }
-        let key = "\(renderer.ip)|\(media.mediaID)|\(media.song)"
-        // A renderer that has not caught up with a new track is asked again.
-        if key == qualityKey && (quality != nil || Date().timeIntervalSince(qualityAt) < 5) { return }
-        if key != qualityKey { quality = nil }
-        qualityBusy = true
-        defer { qualityBusy = false }
+        switch lookup {
+        case .asking:
+            return
+        case .answered(key, let quality, let at) where quality != nil || Date().timeIntervalSince(at) < 5:
+            return
+        case .idle, .answered:
+            break
+        }
+        lookup = .asking(key: key)
+        let media = shown.now
+        let renderer = Targets.renderer(for: shown, players, groups)
         let track = await UPnP.nowPlaying(renderer.ip, timeout: 1)
-        qualityKey = key
-        qualityAt = Date()
         // The title has to match, or a track change could keep the last one's quality.
-        quality = track.flatMap { $0.title == media.song ? Quality.describe($0, tidal: media.sourceID == 10) : nil }
+        let same = track?.title == media.song
+        lookup = .answered(
+            key: key, quality: same ? track.flatMap { Quality.describe($0, tidal: media.sourceID == 10) } : nil,
+            at: Date())
         // Progress events only come while playing: a paused track's position is the renderer's.
-        if let track, track.title == media.song, track.duration > 0,
-            let index = players.firstIndex(where: { $0.id == shown.id }),
-            players[index].now.song == media.song, players[index].now.duration == 0
+        if let track, same, track.duration > 0, let index = players.firstIndex(where: { $0.id == shown.id }),
+            players[index].now.song == media.song, players[index].now.reading == nil
         {
-            players[index].now.duration = Int(track.duration * 1000)
-            players[index].now.position = Int(track.position * 1000)
-            players[index].now.positionAt = Date()
+            players[index].now.reading = Reading(position: track.position, duration: track.duration, at: Date())
         }
     }
 
     // MARK: actions
 
     func show(_ text: String, error: Bool = false) {
-        flash = (text, error, UUID())
+        flash = Flash(text: text, error: error)
     }
 
     private func run(_ done: String? = nil, _ body: () async throws -> Void) async {
@@ -445,6 +790,12 @@ final class AppModel {
     }
 
     private func requireTarget() throws -> Target { try Targets.resolve(players, groups, pinned: pinned) }
+
+    /// Whatever plays next is the speaker's own: what this app streamed is over.
+    private func endOwnStream() {
+        streams.stop()
+        ownStream = nil
+    }
 
     func play(link raw: String) async {
         await run { try await play(link: raw, note: nil) }
@@ -473,8 +824,8 @@ final class AppModel {
         } catch {
             throw Failure("The speaker would not play it: \(error.localizedDescription)")
         }
-        clock = PlaybackClock(duration: info.duration)
-        known = (info.title, info.artist, info.image)
+        ownStream = OwnStream(
+            title: info.title, artist: info.artist, image: info.image, clock: PlaybackClock(duration: info.duration))
         show(
             note
                 ?? (info.hls == nil
@@ -497,10 +848,24 @@ final class AppModel {
             } catch {
                 throw Failure("The speaker would not play it: \(error.localizedDescription)")
             }
-            // The speaker reports this one itself; what we started before is over.
-            streams.stop()
-            clock = nil
-            known = ("", "", "")
+            endOwnStream()
+        }
+    }
+
+    func play(_ pick: Pick) async {
+        await run("Playing \(pick.name)") {
+            let pid = "\(try requireTarget().playerID)"
+            switch pick.kind {
+            case .preset(let place):
+                _ = try await client().command("browse/play_preset", ["pid": pid, "preset": "\(place)"])
+            case .track(let sid, let cid):
+                _ = try await client().command(
+                    "browse/add_to_queue", ["pid": pid, "sid": "\(sid)", "cid": cid, "mid": pick.mid, "aid": "1"])
+            case .station(let sid, let cid):
+                _ = try await client().command(
+                    "browse/play_stream", ["pid": pid, "sid": "\(sid)", "cid": cid, "mid": pick.mid, "name": pick.name])
+            }
+            endOwnStream()
         }
     }
 
@@ -518,21 +883,51 @@ final class AppModel {
         }
     }
 
+    func togglePlay() async {
+        await transport(shown?.playing == true ? .pause : .play)
+    }
+
     /// One speaker's volume, or with none named the target's: on a group that
-    /// keeps the balance between its speakers.
+    /// keeps the balance between its speakers. A slider calls this for every
+    /// step it moves; see VolumeSend.
     func setVolume(_ level: Int, player: Int? = nil) async {
-        let level = min(max(level, 0), 100)
-        await run {
-            let target = try requireTarget()
-            if player == nil, let gid = target.groupID {
-                _ = try await client().command("group/set_volume", ["gid": "\(gid)", "level": "\(level)"])
-                if let i = groups.firstIndex(where: { $0.id == gid }) { groups[i].volume = level }
-            } else {
-                let pid = player ?? target.playerID
-                _ = try await client().command("player/set_volume", ["pid": "\(pid)", "level": "\(level)"])
-                if let i = players.firstIndex(where: { $0.id == pid }) { players[i].volume = level }
-            }
+        guard let target else { return }
+        let key: String
+        let command: String
+        let params: [String: String]
+        var level = max(level, 0)
+        if player == nil, let gid = target.groupID {
+            (key, command, params) = ("g\(gid)", "group/set_volume", ["gid": "\(gid)"])
+            level = min(level, 100)
+            if let index = groups.firstIndex(where: { $0.id == gid }) { groups[index].volume = level }
+        } else {
+            let pid = player ?? target.playerID
+            (key, command, params) = ("p\(pid)", "player/set_volume", ["pid": "\(pid)"])
+            let index = players.firstIndex { $0.id == pid }
+            level = min(level, index.map { players[$0].limit } ?? 100)
+            if let index { players[index].volume = level }
         }
+        switch volumeSends[key, default: .idle] {
+        case .sending:
+            volumeSends[key] = .sending(next: level)
+            return
+        case .idle:
+            volumeSends[key] = .sending(next: nil)
+        }
+        while true {
+            await run { _ = try await client().command(command, params.merging(["level": "\(level)"]) { $1 }) }
+            guard case .sending(let next?) = volumeSends[key] else {
+                volumeSends[key] = .idle
+                return
+            }
+            volumeSends[key] = .sending(next: nil)
+            level = next
+        }
+    }
+
+    func stepVolume(by delta: Int) async {
+        guard let master else { return }
+        await setVolume(master.volume + delta)
     }
 
     func toggleMute(player: Int? = nil) async {
@@ -546,6 +941,21 @@ final class AppModel {
         }
     }
 
+    func toggleShuffle() async { await changeMode { $0.shuffle.toggle() } }
+
+    func cycleRepeat() async { await changeMode { $0.repeating = $0.repeating.next } }
+
+    private func changeMode(_ change: (inout PlayMode) -> Void) async {
+        await run {
+            let pid = try requireTarget().playerID
+            guard let index = players.firstIndex(where: { $0.id == pid }) else { return }
+            var mode = players[index].mode
+            change(&mode)
+            _ = try await client().command("player/set_play_mode", ["pid": "\(pid)"].merging(mode.params) { $1 })
+            players[index].mode = mode
+        }
+    }
+
     func seek(to seconds: Double) async {
         await run {
             let target = try requireTarget()
@@ -556,9 +966,10 @@ final class AppModel {
                 throw Failure("This speaker would not seek in what it is playing")
             }
             // Both readings follow, or the bar would snap back.
-            clock?.anchor(seconds)
-            players[index].now.position = Int(seconds * 1000)
-            players[index].now.positionAt = Date()
+            ownStream?.clock.anchor(seconds)
+            if let reading = players[index].now.reading {
+                players[index].now.reading = Reading(position: seconds, duration: reading.duration, at: Date())
+            }
         }
     }
 
@@ -569,18 +980,122 @@ final class AppModel {
                 ?? "Choosing the speaker automatically")
     }
 
-    func groupAll() async {
+    /// The leader's music plays on the members too. A speaker that joins
+    /// leaves the group it was in.
+    func group(leader: Int, members: [Int]) async {
         await run {
-            guard players.count >= 2 else { throw Failure("A group needs at least two speakers") }
+            let others = members.filter { $0 != leader }
+            guard !others.isEmpty else { throw Failure("A group needs at least one speaker besides the leader") }
             _ = try await client().command(
-                "group/set_group", ["pid": players.map { "\($0.id)" }.joined(separator: ",")])
+                "group/set_group", ["pid": ([leader] + others).map { "\($0)" }.joined(separator: ",")])
         }
+    }
+
+    func groupAll() async {
+        guard let first = players.first else { return }
+        await group(leader: first.id, members: players.dropFirst().map(\.id))
     }
 
     func ungroup() async {
         await run {
             for group in groups { _ = try await client().command("group/set_group", ["pid": "\(group.id)"]) }
         }
+    }
+
+    func focusSearch() {
+        pane = .search
+        searchFocus += 1
+    }
+
+    // MARK: queue
+
+    /// The target's queue. Only the first thousand entries: see the note inside.
+    func loadQueue() async {
+        guard let pid = target?.playerID, let heos else { return }
+        queue.begin()
+        do {
+            var items: [QueueItem] = []
+            // ponytail: stops at 1000 entries, 100 per request; page on scroll if longer queues ever matter.
+            while items.count < 1000 {
+                let reply = try await heos.command(
+                    "player/get_queue", ["pid": "\(pid)", "range": "\(items.count),\(items.count + 99)"])
+                let page = reply.list.compactMap(QueueItem.init)
+                items += page
+                if page.count < 100 { break }
+            }
+            guard pid == target?.playerID else { return }  // the target changed meanwhile
+            queue = .loaded(items)
+        } catch {
+            queue = .failed(error.localizedDescription)
+        }
+    }
+
+    func playQueue(_ item: QueueItem) async {
+        await run {
+            _ = try await client().command(
+                "player/play_queue", ["pid": "\(try requireTarget().playerID)", "qid": "\(item.id)"])
+            endOwnStream()
+        }
+    }
+
+    func removeFromQueue(_ offsets: IndexSet) async {
+        guard let items = queue.value else { return }
+        let qids = offsets.map { "\(items[$0].id)" }.joined(separator: ",")
+        await run {
+            _ = try await client().command(
+                "player/remove_from_queue", ["pid": "\(try requireTarget().playerID)", "qid": qids])
+        }
+        await loadQueue()
+    }
+
+    func moveInQueue(_ offsets: IndexSet, to destination: Int) async {
+        guard var items = queue.value else { return }
+        let dqid = QueueItem.destination(moving: offsets, to: destination)
+        if offsets.count == 1, offsets.first.map({ $0 + 1 }) == dqid { return }  // dropped where it was
+        let sqids = offsets.map { "\(items[$0].id)" }.joined(separator: ",")
+        items.move(fromOffsets: offsets, toOffset: destination)
+        queue = .loaded(items)  // at once, or the rows would jump back until the reload
+        await run {
+            _ = try await client().command(
+                "player/move_queue_item", ["pid": "\(try requireTarget().playerID)", "sqid": sqids, "dqid": "\(dqid)"])
+        }
+        await loadQueue()
+    }
+
+    func clearQueue() async {
+        await run("Queue cleared") {
+            _ = try await client().command("player/clear_queue", ["pid": "\(try requireTarget().playerID)"])
+        }
+        await loadQueue()
+    }
+
+    /// Saved as a HEOS playlist, the kind the HEOS app lists, not one of this app's.
+    func saveQueue(as raw: String) async {
+        let name = raw.trimmingCharacters(in: .whitespaces)
+        await run("Saved the queue as \(name)") {
+            guard !name.isEmpty else { throw Failure("A playlist needs a name") }
+            _ = try await client().command(
+                "player/save_queue", ["pid": "\(try requireTarget().playerID)", "name": name])
+        }
+    }
+
+    // MARK: favorites and history
+
+    /// HEOS favorites and what played lately. Each part is optional: favorites
+    /// need the HEOS sign-in, and a list that fails is simply not shown.
+    func loadShelf() async {
+        guard let heos else { return }
+        shelf.begin()
+        var found = Shelf()
+        if let reply = try? await heos.command("browse/browse", ["sid": "1028"]) {
+            found.favorites = reply.list.enumerated().compactMap { Pick(favorite: $1, at: $0) }
+        }
+        for (cid, range) in [("TRACKS", "0,19"), ("STATIONS", "0,9")] {
+            if let reply = try? await heos.command("browse/browse", ["sid": "1026", "cid": cid, "range": range]) {
+                found.recent += reply.list.enumerated().compactMap { Pick(history: $1, cid: cid, at: $0) }
+            }
+        }
+        shelf = .loaded(found)
     }
 
     // MARK: search
@@ -590,24 +1105,21 @@ final class AppModel {
     func search(_ raw: String) async {
         let query = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         searchSequence += 1
-        let sequence = searchSequence
+        let id = searchSequence
         guard !query.isEmpty else {
-            hits = []
-            searchErrors = []
+            searchState = .idle
             return
         }
         let key = SearchCache.key(10, query)
         if let cached = searches.get(key) {
-            hits = cached
-            searchErrors = []
+            searchState = .found(query: query, hits: cached)
             return
         }
         guard query.count <= 128 else {
-            searchErrors = ["TIDAL: a search is 128 characters at most"]
+            searchState = .failed(query: query, reason: "TIDAL: a search is 128 characters at most")
             return
         }
-        searching = true
-        defer { if sequence == searchSequence { searching = false } }
+        searchState = .running(query: query, id: id, shown: hits)
         do {
             let reply = try await client().command(
                 "browse/search", ["sid": "10", "search": query, "scid": "3", "range": "0,19"])
@@ -619,11 +1131,11 @@ final class AppModel {
                     artist: item.str("artist"), album: item.str("album"), image: item.str("image_url"))
             }
             searches.put(key, found)
-            guard sequence == searchSequence else { return }
-            (hits, searchErrors) = (found, [])
+            guard case .running(_, id, _) = searchState else { return }  // a newer search took over
+            searchState = .found(query: query, hits: found)
         } catch {
-            guard sequence == searchSequence else { return }
-            (hits, searchErrors) = ([], ["TIDAL: " + Self.searchFailure(error)])
+            guard case .running(_, id, _) = searchState else { return }
+            searchState = .failed(query: query, reason: "TIDAL: " + Self.searchFailure(error))
         }
     }
 
@@ -639,9 +1151,7 @@ final class AppModel {
     /// The sources signing in turns on, the ones the CLI protocol can drive.
     func refreshAccount() async {
         guard let heos else { return }
-        if let account = try? await heos.command("system/check_account") {
-            username = account.params["signed_in"] != nil ? account.params["un"] : nil
-        }
+        if let reply = try? await heos.command("system/check_account") { account = Account(reply.params) }
         let drivable: Set = [1, 2, 3, 5, 6, 7, 9, 10, 1024]
         guard let reply = try? await heos.command("browse/get_music_sources", ["refresh": "on"]) else { return }
         sources = reply.list.compactMap { data in
@@ -670,7 +1180,7 @@ final class AppModel {
     func signOut() async {
         await run {
             _ = try await client().command("system/sign_out")
-            username = nil
+            account = .signedOut
             await refreshAccount()
         }
     }

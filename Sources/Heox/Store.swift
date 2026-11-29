@@ -28,8 +28,10 @@ func matches(_ pattern: String, _ text: String) -> [String] {
 /// heoscli's files live in ~/.config/heoscli, in the same formats the Python
 /// heoscli and heos-ui use, so all three share them.
 enum Config {
+    /// Under HOME, as the Python tools read it (and the end-to-end test sets it).
     static func url(_ name: String) -> URL {
-        FileManager.default.homeDirectoryForCurrentUser.appending(path: ".config/heoscli/\(name)")
+        let home = ProcessInfo.processInfo.environment["HOME"].map { URL(filePath: $0) }
+        return (home ?? FileManager.default.homeDirectoryForCurrentUser).appending(path: ".config/heoscli/\(name)")
     }
 
     /// Written to a sibling and renamed into place, so a crash never leaves half a file.

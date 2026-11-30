@@ -245,7 +245,7 @@ enum Discovery {
         let found = await searching.value
         guard let chosen = found.first else {
             throw Failure(
-                "No HEOS speaker found on this network. If they are on, allow Heox under "
+                "No HEOS speaker found on this network. If they are on, allow Heosx under "
                     + "System Settings → Privacy & Security → Local Network, or type the speaker's address.")
         }
         print("using \(chosen.host), the first a search found: \(list(found))")

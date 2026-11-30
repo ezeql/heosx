@@ -4,12 +4,13 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
-<title>Heox: a Mac app for Denon/HEOS speakers</title>
+<title>Heosx: a Mac app for Denon/HEOS speakers</title>
 <meta name="description" content="A native macOS app for Denon/HEOS speakers: what is playing and in what quality, transport, volume, grouping, seek, search and browsing of TIDAL, Deezer and SoundCloud, links and playlists. Installed with Homebrew.">
-<meta property="og:title" content="Heox">
+<meta property="og:title" content="Heosx">
 <meta property="og:description" content="Control your Denon/HEOS speakers from a native Mac app.">
-<meta property="og:image" content="https://heox.chech.app/app-light.webp">
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='5' fill='%23a8530a'/%3E%3C/svg%3E">
+<meta property="og:image" content="https://heosx.chech.app/app-light.webp">
+<link rel="icon" href="/icon.png">
+<link rel="apple-touch-icon" href="/icon.png">
 <style>
   :root {
     --bg: #fafaf8;
@@ -47,7 +48,7 @@
   .wrap { max-width: 1040px; margin: 0 auto; padding: 0 16px; }
   header.wrap { display: flex; align-items: center; justify-content: space-between; height: 72px; }
   .mark { font-weight: 600; letter-spacing: -0.01em; display: flex; align-items: center; gap: 10px; text-decoration: none; }
-  .mark::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); }
+  .mark::before { content: ""; width: 28px; height: 28px; background: url(/icon.png) center / contain no-repeat; }
   nav a { font-size: 15px; color: var(--muted); text-decoration: none; }
   nav a:hover { color: var(--text); }
 
@@ -103,29 +104,29 @@
 <body>
 
 <header class="wrap">
-  <a class="mark" href="/">Heox</a>
-  <nav><a href="https://github.com/ezeql/heox">GitHub</a></nav>
+  <a class="mark" href="/">Heosx</a>
+  <nav><a href="https://github.com/ezeql/heosx">GitHub</a></nav>
 </header>
 
 <main>
   <div class="wrap hero">
     <div>
       <h1>Your HEOS speakers, in a Mac app.</h1>
-      <p class="lede">Heox is a native macOS app for Denon/HEOS speakers. See what is playing
+      <p class="lede">Heosx is a native macOS app for Denon/HEOS speakers. See what is playing
         and in what quality, search and browse your music services, skip, set the volume, group speakers
         and move within a track, all from one small window.</p>
       <div class="install">
-        <code id="cmd">brew install ezeql/personal/heox</code>
+        <code id="cmd">brew install ezeql/personal/heosx</code>
         <button class="copy" id="copy" type="button">Copy</button>
       </div>
       <p class="then">Homebrew builds it on your Mac. To open it from Applications, link it
-        there: <code>ln -sf "$(brew --prefix)/opt/heox/Heox.app" /Applications</code></p>
+        there: <code>ln -sf "$(brew --prefix)/opt/heosx/Heosx.app" /Applications</code></p>
     </div>
     <figure>
       <picture>
         <source srcset="app-dark.webp" media="(prefers-color-scheme: dark)">
         <img src="app-light.webp" width="400" height="665"
-             alt="The Heox window: a TIDAL track playing in MAX quality on a group of two speakers, with its artwork, position, transport controls and volume, above the TIDAL search and a field to play a link.">
+             alt="The Heosx window: a TIDAL track playing in MAX quality on a group of two speakers, with its artwork, position, transport controls and volume, above the TIDAL search and a field to play a link.">
       </picture>
     </figure>
   </div>
@@ -167,7 +168,7 @@
       </li>
       <li>
         <h3>All your speakers</h3>
-        <p>Your speakers show up on their own, and Heox goes straight back to the last one,
+        <p>Your speakers show up on their own, and Heosx goes straight back to the last one,
           finding them again if their addresses change. Choose where to play, set the volume
           (within the limit set in the HEOS app) or mute each speaker or the whole group, and
           group them any way you like.</p>
@@ -194,13 +195,13 @@
     <h2 id="before">Before you install it</h2>
     <ul class="needs">
       <li><strong>macOS and Xcode</strong>
-        <span>macOS 15 or later, with Xcode 16 or later installed: Homebrew compiles Heox
+        <span>macOS 15 or later, with Xcode 16 or later installed: Homebrew compiles Heosx
           on your Mac.</span></li>
       <li><strong>Local Network</strong>
-        <span>Allow Heox when macOS asks, or later in System Settings → Privacy &amp;
+        <span>Allow Heosx when macOS asks, or later in System Settings → Privacy &amp;
           Security → Local Network. Without it, it finds no speakers.</span></li>
       <li><strong>Firewall</strong>
-        <span>If it is on, allow incoming connections for Heox: the speaker fetches converted
+        <span>If it is on, allow incoming connections for Heosx: the speaker fetches converted
           SoundCloud tracks from it.</span></li>
       <li><strong>Stay on</strong>
         <span>A converted track is served by your Mac, so it has to stay awake while it
@@ -211,7 +212,7 @@
 
 <footer class="wrap">
   <span>A SwiftUI port of <a href="https://heosui.chech.app">heos-ui</a>, speaking the HEOS protocol itself. No dependencies beyond the macOS SDK.</span>
-  <a href="https://github.com/ezeql/heox">Source on GitHub</a>
+  <a href="https://github.com/ezeql/heosx">Source on GitHub</a>
 </footer>
 
 <script>

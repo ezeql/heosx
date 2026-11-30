@@ -2,11 +2,11 @@
 import PackageDescription
 
 let package = Package(
-    name: "Heox",
+    name: "Heosx",
     platforms: [.macOS(.v15)],
     targets: [
-        .executableTarget(name: "Heox"),
-        .testTarget(name: "HeoxTests", dependencies: ["Heox"]),
+        .executableTarget(name: "Heosx"),
+        .testTarget(name: "HeosxTests", dependencies: ["Heosx"]),
         // Black box: launches the built app against a speaker of its own.
         .testTarget(name: "E2ETests"),
     ]

@@ -1,10 +1,15 @@
-// heox.chech.app: the static page in public/, served by Cloudflare.
-// Deploy from this folder with `npx wrangler deploy`; the custom domain
+// heosx.chech.app: the static page in public/, served by Cloudflare, and the
+// app's old address, heox.chech.app, redirecting to it (worker.js).
+// Deploy from this folder with `npx wrangler deploy`; each custom domain
 // creates its own DNS record and certificate on the chech.app zone.
 {
-  "name": "heox-site",
+  "name": "heosx-site",
+  "main": "worker.js",
   "compatibility_date": "2026-11-01",
-  "assets": { "directory": "./public" },
-  "routes": [{ "pattern": "heox.chech.app", "custom_domain": true }],
+  "assets": { "directory": "./public", "binding": "ASSETS", "run_worker_first": true },
+  "routes": [
+    { "pattern": "heosx.chech.app", "custom_domain": true },
+    { "pattern": "heox.chech.app", "custom_domain": true }
+  ],
   "workers_dev": false
 }

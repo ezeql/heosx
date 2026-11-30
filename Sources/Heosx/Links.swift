@@ -373,7 +373,7 @@ final class StreamServer: @unchecked Sendable {
         guard duration > 0 else { throw Failure("This track has no known length, which converting it needs") }
         guard let ffmpeg = Tools.find("ffmpeg") else { throw LinkError.needsFFmpeg }
         let id = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
-        let file = FileManager.default.temporaryDirectory.appending(path: "heox-\(id).mp3")
+        let file = FileManager.default.temporaryDirectory.appending(path: "heosx-\(id).mp3")
         let process = Process()
         process.executableURL = ffmpeg
         process.arguments = [

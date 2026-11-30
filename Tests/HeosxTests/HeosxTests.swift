@@ -1,7 +1,7 @@
 import Foundation
 import Testing
 
-@testable import Heox
+@testable import Heosx
 
 @Test func commandLine() {
     #expect(HEOS.uri("system/heart_beat", [:]) == "heos://system/heart_beat")
@@ -95,7 +95,7 @@ import Testing
 }
 
 @MainActor @Test func playlistsShareHeoscliSchema() throws {
-    let file = FileManager.default.temporaryDirectory.appending(path: "heox-test-\(UUID()).json")
+    let file = FileManager.default.temporaryDirectory.appending(path: "heosx-test-\(UUID()).json")
     defer { try? FileManager.default.removeItem(at: file) }
     try Data(
         #"{"playlists": {"Mix": [{"url": "https://a/1.mp3", "title": "", "artist": null, "duration": 61, "image": null}, {"url": ""}]}}"#

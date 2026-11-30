@@ -1,21 +1,33 @@
-.PHONY: run app test lint format tla
+.PHONY: run app icon test lint format tla
 
 CONFIG ?= debug
-APP := .build/$(CONFIG)/Heox.app
+APP := .build/$(CONFIG)/Heosx.app
 # Homebrew passes --disable-sandbox: SwiftPM cannot sandbox inside its sandbox.
 SWIFTFLAGS ?=
 
 # The app, run from its bundle so Info.plist (Local Network, ATS) applies.
 # Logs go to this terminal.
 run: app
-	$(APP)/Contents/MacOS/Heox
+	$(APP)/Contents/MacOS/Heosx
 
 app:
 	swift build -c $(CONFIG) $(SWIFTFLAGS)
-	mkdir -p $(APP)/Contents/MacOS
-	cp .build/$(CONFIG)/Heox $(APP)/Contents/MacOS/Heox
+	mkdir -p $(APP)/Contents/MacOS $(APP)/Contents/Resources
+	cp .build/$(CONFIG)/Heosx $(APP)/Contents/MacOS/Heosx
 	cp Info.plist $(APP)/Contents/Info.plist
+	cp Icon/AppIcon.icns $(APP)/Contents/Resources/AppIcon.icns
 	codesign --force --sign - $(APP)
+
+# After changing Icon/icon.swift: the app's icon and the website's, both committed.
+icon:
+	mkdir -p .build/AppIcon.iconset
+	swift Icon/icon.swift .build/icon.png
+	for size in 16 32 128 256 512; do \
+		sips -z $$size $$size .build/icon.png --out .build/AppIcon.iconset/icon_$${size}x$${size}.png; \
+		sips -z $$((size * 2)) $$((size * 2)) .build/icon.png --out .build/AppIcon.iconset/icon_$${size}x$${size}@2x.png; \
+	done >/dev/null
+	iconutil -c icns .build/AppIcon.iconset -o Icon/AppIcon.icns
+	sips -z 180 180 .build/icon.png --out site/public/icon.png >/dev/null
 
 # The end-to-end test launches the bundle, so it is built first.
 test: app

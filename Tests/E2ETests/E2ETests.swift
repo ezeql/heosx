@@ -60,9 +60,9 @@ import Testing
 private func launch() throws -> Process {
     let root = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
         .deletingLastPathComponent()
-    let binary = root.appending(path: ".build/debug/Heox.app/Contents/MacOS/Heox")
+    let binary = root.appending(path: ".build/debug/Heosx.app/Contents/MacOS/Heosx")
     try #require(FileManager.default.isExecutableFile(atPath: binary.path), "no app bundle: run make test")
-    let home = FileManager.default.temporaryDirectory.appending(path: "heox-e2e-\(UUID())")
+    let home = FileManager.default.temporaryDirectory.appending(path: "heosx-e2e-\(UUID())")
     let config = home.appending(path: ".config/heoscli")
     try FileManager.default.createDirectory(at: config, withIntermediateDirectories: true)
     try Data("host = \"127.0.0.1\"\n".utf8).write(to: config.appending(path: "config.toml"))
@@ -152,7 +152,7 @@ final class Speaker: @unchecked Sendable {
             payload = [["name": "E2E Speaker", "pid": 1, "model": "Simulated", "ip": "127.0.0.1"]]
         case "player/get_now_playing_media":
             payload = [
-                "type": "song", "song": lock.withLock { song }, "artist": "Heox", "album": "End to End",
+                "type": "song", "song": lock.withLock { song }, "artist": "Heosx", "album": "End to End",
                 "image_url": Self.cover, "mid": "1", "sid": 1, "qid": 1,
             ]
         case "player/get_play_state": message += "&state=play"

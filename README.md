@@ -1,13 +1,15 @@
-# Heox
+<img src="site/public/icon.png" width="96" alt="">
+
+# Heosx
 
 A native macOS app (SwiftUI) for Denon/HEOS speakers: a port of the web UI of
 [heos-ui](https://github.com/ezeql/heos-ui) (heoscli-go), with the HEOS
 protocol that [goheos](https://github.com/ezeql/goheos) speaks written in
 Swift. No dependencies beyond the SDK.
 
-<img src="docs/screenshot.png" width="480" alt="Heox playing a TIDAL track in MAX quality on a group of two speakers, with its artwork, position, transport controls and volume">
+<img src="docs/screenshot.png" width="480" alt="Heosx playing a TIDAL track in MAX quality on a group of two speakers, with its artwork, position, transport controls and volume">
 
-Website: <https://heox.chech.app>
+Website: <https://heosx.chech.app>
 
 It plays links (direct audio, SoundCloud, anything yt-dlp knows), searches and
 browses TIDAL, Deezer and SoundCloud through the HEOS account (artists, albums,
@@ -26,8 +28,8 @@ heos-ui use: `config.toml` (only the `host` line is touched), `playlists.json`,
 ## Install
 
 ```sh
-brew install ezeql/personal/heox
-ln -sf "$(brew --prefix)/opt/heox/Heox.app" /Applications/Heox.app
+brew install ezeql/personal/heosx
+ln -sf "$(brew --prefix)/opt/heosx/Heosx.app" /Applications/Heosx.app
 ```
 
 Homebrew builds it from source, so Xcode has to be installed, and brings
@@ -36,12 +38,12 @@ ffmpeg along. The link puts it in Applications, where upgrades follow it.
 ## Run from source
 
 ```sh
-make run    # build, bundle into .build/debug/Heox.app, run with logs here
+make run    # build, bundle into .build/debug/Heosx.app, run with logs here
 make test   # unit tests, then the app end to end against a simulated speaker
 make lint   # swift-format, then SwiftLint in Docker
 make tla    # the state machines' TLA+ models, checked by tla-checker (Rust)
 make format # rewrite the layout with swift-format
-make app CONFIG=release && cp -R .build/release/Heox.app /Applications
+make app CONFIG=release && cp -R .build/release/Heosx.app /Applications
 ```
 
 Needs macOS 15 and Xcode (and Rust's cargo for `make tla`, which builds the checker once). `ffmpeg` (`brew install ffmpeg`) is needed for most
@@ -50,9 +52,9 @@ SoundCloud tracks, `yt-dlp` only for links from other sites. Both are found on
 
 On macOS:
 
-- **Local Network** (System Settings → Privacy & Security): allow Heox, or the
+- **Local Network** (System Settings → Privacy & Security): allow Heosx, or the
   terminal you run it from, or discovery finds nothing.
-- **Firewall**, when it is on: allow incoming connections for Heox. The speaker
+- **Firewall**, when it is on: allow incoming connections for Heosx. The speaker
   fetches converted SoundCloud tracks from it.
 
 ## How it works

@@ -2,11 +2,11 @@ import AppKit
 import SwiftUI
 
 @main
-struct HeoxApp: App {
+struct HeosxApp: App {
     @State private var model = AppModel()
 
     var body: some Scene {
-        Window("Heox", id: "main") {
+        Window("Heosx", id: "main") {
             Root()
                 .environment(model)
                 .frame(minWidth: 420, maxWidth: 560, minHeight: 760)

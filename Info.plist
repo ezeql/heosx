@@ -3,17 +3,17 @@
 <plist version="1.0">
 <dict>
 	<key>CFBundleExecutable</key>
-	<string>Heox</string>
-	<key>CFBundleIdentifier</key>
-	<string>com.ezeql.heox</string>
+	<string>Heosx</string>
+	<key>CFBundleIconFile</key> <string>AppIcon</string> <key>CFBundleIdentifier</key>
+	<string>com.ezeql.heosx</string>
 	<key>CFBundleName</key>
-	<string>Heox</string>
+	<string>Heosx</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>0.3.1</string>
+	<string>0.4.0</string>
 	<key>CFBundleVersion</key>
-	<string>4</string>
+	<string>5</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>15.0</string>
 	<key>NSHighResolutionCapable</key>
@@ -21,7 +21,7 @@
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>Heox finds and controls the HEOS speakers on this network.</string>
+	<string>Heosx finds and controls the HEOS speakers on this network.</string>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<!-- Speakers speak plain HTTP (UPnP), and HEOS hands out artwork over http too. -->
